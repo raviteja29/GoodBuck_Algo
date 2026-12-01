@@ -122,8 +122,8 @@ export default function SimilarWeeks() {
               <p className="gb-muted gb-sim-help">
                 {fmtRange(g.weekStart, g.weekEnd)} = {g.tradingDays} trading day{g.tradingDays === 1 ? '' : 's'} ({fmtDays(g.days)}), matched against every earlier run of {g.tradingDays} trading days in a row, starting on any weekday (weekends don't count).
                 A day runs 06:00 → 06:00 IST, night session included; the charts line up trading day by trading day.
-                Score = price shape 25% + price move size 10% + HMA 50 15% + HMA 130 10% + SMA 50 10% (each line: shape and how close its path is)
-                + gaps between the lines: HMA 50–130 15%, HMA 50–SMA 50 8%, HMA 130–SMA 50 7% (how close they are). Each part is out of 100 on the card.
+                Score — spacing first: gaps between the lines HMA 50–130, HMA 50–SMA 50 and HMA 130–SMA 50, 20% each (how close they are)
+                + HMA 50, HMA 130, SMA 50 shapes 10% each + price shape 10%. Each part is out of 100 on the card; Size is shown for reference only.
               </p>
               {g.lowConfidence && <p className="gb-opt-partial gb-sim-help">Low confidence: with fewer than 3 trading days, many stretches look alike.</p>}
               <div className="gb-sim-grid">
@@ -133,9 +133,9 @@ export default function SimilarWeeks() {
                       <div>
                         <div className="gb-sim-week">{fmtRange(m.weekStart, m.weekEnd)}</div>
                         <div className="gb-muted">{fmtDays(m.days)}</div>
-                        <div className="gb-muted">Price {m.parts.shape} · Size {m.parts.size}</div>
-                        <div className="gb-muted">HMA 50 {fmtPart(m.parts.hma50)} · HMA 130 {fmtPart(m.parts.hma130)} · SMA 50 {fmtPart(m.parts.sma50)}</div>
                         <div className="gb-muted">Gaps: 50–130 {fmtPart(m.parts.gap50_130)} · 50–SMA {fmtPart(m.parts.gap50_sma)} · 130–SMA {fmtPart(m.parts.gap130_sma)}</div>
+                        <div className="gb-muted">HMA 50 {fmtPart(m.parts.hma50)} · HMA 130 {fmtPart(m.parts.hma130)} · SMA 50 {fmtPart(m.parts.sma50)}</div>
+                        <div className="gb-muted">Price {m.parts.shape} · Size {m.parts.size} (not scored)</div>
                       </div>
                       <div className="gb-sim-score"><b>{m.score}</b><span className="gb-muted">/100</span></div>
                     </div>

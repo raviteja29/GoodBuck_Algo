@@ -13,10 +13,10 @@
 // Each stretch becomes hourly paths of % moves from its first price (so the
 // index level doesn't matter): price, HMA 50, HMA 130 and SMA 50, plus the gaps
 // between those lines (as % of price), which say how they sit against each other.
-// Match score (0–100), weights in SIMILARITY.weights:
-//   price shape 25% (correlation) + price move size 10% (how close the % paths are)
-//   + HMA 50 15%, HMA 130 10%, SMA 50 10% (each: half shape, half closeness)
-//   + gaps HMA 50–130 15%, HMA 50–SMA 50 8%, HMA 130–SMA 50 7% (how close they are).
+// Match score (0–100), weights in SIMILARITY.weights — spacing first:
+//   gaps HMA 50–130, HMA 50–SMA 50, HMA 130–SMA 50: 20% each (how close they are)
+//   + HMA 50, HMA 130, SMA 50: 10% each (half shape, half closeness of the path)
+//   + price shape 10% (correlation). Price move size is shown but not weighted.
 
 import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { getMeta, setMeta } from './db/index.js';
@@ -35,7 +35,8 @@ export const SIMILARITY = {
   rmseScale: 0.75,    // % — typical size difference that halves-ish the size score
   hmaScale: 0.25,     // % — same for the gaps between the lines
   // Score weights (sum 1): price, the shapes of the three lines, and the gaps between them.
-  weights: { shape: 0.25, size: 0.10, hma50: 0.15, hma130: 0.10, sma50: 0.10, gap50_130: 0.15, gap50_sma: 0.08, gap130_sma: 0.07 },
+  // Spacing first: the three gaps carry 60% equally; then the line shapes and price.
+  weights: { shape: 0.10, size: 0, hma50: 0.10, hma130: 0.10, sma50: 0.10, gap50_130: 0.20, gap50_sma: 0.20, gap130_sma: 0.20 },
   optionWeeksNeeded: 8,
 };
 
