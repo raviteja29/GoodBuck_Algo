@@ -13,10 +13,10 @@
 // Each stretch becomes hourly paths of % moves from its first price (so the
 // index level doesn't matter): price, HMA 50, HMA 130 and SMA 50, plus the gaps
 // between those lines (as % of price), which say how they sit against each other.
-// Match score (0–100), weights in SIMILARITY.weights — spacing first:
-//   gaps HMA 50–130, HMA 50–SMA 50, HMA 130–SMA 50: 20% each (how close they are)
-//   + HMA 50, HMA 130, SMA 50: 10% each (half shape, half closeness of the path)
-//   + price shape 10% (correlation). Price move size is shown but not weighted.
+// Match score (0–100), weights in SIMILARITY.weights — only the three lines:
+//   gaps HMA 50–130, HMA 50–SMA 50, HMA 130–SMA 50: 22.2% each (how close they are)
+//   + HMA 50, HMA 130, SMA 50: 11.1% each (half shape, half closeness of the path).
+//   Price shape and move size are reported but not scored.
 
 import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { getMeta, setMeta } from './db/index.js';
@@ -35,8 +35,8 @@ export const SIMILARITY = {
   rmseScale: 0.75,    // % — typical size difference that halves-ish the size score
   hmaScale: 0.25,     // % — same for the gaps between the lines
   // Score weights (sum 1): price, the shapes of the three lines, and the gaps between them.
-  // Spacing first: the three gaps carry 60% equally; then the line shapes and price.
-  weights: { shape: 0.10, size: 0, hma50: 0.10, hma130: 0.10, sma50: 0.10, gap50_130: 0.20, gap50_sma: 0.20, gap130_sma: 0.20 },
+  // Only the three lines: their spacing (2/3, equally) and their shapes (1/3, equally). Price isn't scored.
+  weights: { shape: 0, size: 0, hma50: 1 / 9, hma130: 1 / 9, sma50: 1 / 9, gap50_130: 2 / 9, gap50_sma: 2 / 9, gap130_sma: 2 / 9 },
   optionWeeksNeeded: 8,
 };
 
@@ -173,6 +173,7 @@ export function scoreWeek(cur, past, upTo, cfg = SIMILARITY) {
   const w = cfg.weights || SIMILARITY.weights;
   let sum = 0, wsum = 0;
   for (const [k, wt] of Object.entries(w)) if (parts[k] != null) { sum += wt * parts[k]; wsum += wt; }
+  if (!wsum) return null; // no line data yet (indicators still warming up)
   const pctOf = (v) => (v == null ? null : Math.round(v * 100));
   return {
     score: Math.round((100 * sum) / wsum),

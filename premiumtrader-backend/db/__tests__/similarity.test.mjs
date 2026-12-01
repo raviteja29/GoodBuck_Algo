@@ -28,7 +28,7 @@ test('identical shapes score higher than opposite ones; levels do not matter', (
   const mk = (base, sign) => {
     const bars = [];
     for (let h = 0; h < 40; h++) { const p = base * (1 + sign * 0.001 * Math.sin(h / 4) * h / 10); bars.push({ ts: IST(2026, 11, 18, 7, 0) + h * 3600e3, open: p, high: p, low: p, close: p }); }
-    return stretchOf(dayProfiles(bars, bars.map(() => null), bars.map(() => null)), 0, 2);
+    return stretchOf(dayProfiles(bars, bars.map((x) => x.close * 1.002), bars.map((x) => x.close * 0.998), bars.map((x) => x.close)), 0, 2);
   };
   const cur = mk(25000, 1), same = mk(20000, 1), opposite = mk(25000, -1);
   const a = scoreWeek(cur, same, 60), b = scoreWeek(cur, opposite, 60);
