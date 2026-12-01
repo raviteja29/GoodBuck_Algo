@@ -88,3 +88,22 @@ test('trading days: weekday full sessions only; runs never skip a holiday', asyn
   const days = dayProfiles(bars, bars.map(() => null), bars.map(() => null));
   assert.deepEqual(days.map((d) => d.day), ['2026-11-06', '2026-11-09']);
 });
+
+test('same price path but different HMA 50 / HMA 130 / SMA 50 lines scores lower', () => {
+  const mk = (lineSign) => {
+    const buckets = [];
+    for (let k = 0; k < 40; k++) {
+      const pct = Math.sin(k / 5);
+      const f = lineSign * k * 0.02, s = lineSign * k * 0.01, m = lineSign * k * 0.015;
+      buckets[k] = { pct, f, s, m, gap50_130: f - s, gap50_sma: f - m, gap130_sma: s - m };
+    }
+    return { buckets };
+  };
+  const cur = mk(1);
+  const same = scoreWeek(cur, mk(1), 39);
+  const flipped = scoreWeek(cur, mk(-1), 39);
+  assert.equal(same.score, 100);
+  assert.equal(flipped.parts.shape, 100); // price is identical
+  assert.ok(flipped.score < same.score - 20, `${flipped.score} vs ${same.score}`);
+  assert.ok(['hma50', 'hma130', 'sma50', 'gap50_130', 'gap50_sma', 'gap130_sma'].every((k) => k in flipped.parts));
+});

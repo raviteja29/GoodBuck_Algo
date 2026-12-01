@@ -10,17 +10,18 @@
 // A trading day is a full weekday session; a run that crosses a holiday is
 // skipped, so 5 trading days always means 5 weekdays in a row.
 //
-// Each stretch becomes an hourly path of % moves from its first price, so the
-// index level doesn't matter. Alongside it goes the HMA 50 vs HMA 130 gap (as %
-// of price), which says how the lines sit (crossed up / down / flat).
-// Match score (0–100) = 50% shape (correlation of the paths)
-//                     + 25% size of the moves (how close the % paths are)
-//                     + 25% HMA lines (how close the HMA 50–130 gaps are).
+// Each stretch becomes hourly paths of % moves from its first price (so the
+// index level doesn't matter): price, HMA 50, HMA 130 and SMA 50, plus the gaps
+// between those lines (as % of price), which say how they sit against each other.
+// Match score (0–100), weights in SIMILARITY.weights:
+//   price shape 25% (correlation) + price move size 10% (how close the % paths are)
+//   + HMA 50 15%, HMA 130 10%, SMA 50 10% (each: half shape, half closeness)
+//   + gaps HMA 50–130 15%, HMA 50–SMA 50 8%, HMA 130–SMA 50 7% (how close they are).
 
 import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { getMeta, setMeta } from './db/index.js';
 import { addDays, toInputDate } from './strategy/session.js';
-import { computeHMASeries } from './strategy/indicators.js';
+import { computeHMASeries, computeSMASeries } from './strategy/indicators.js';
 import { DEFAULT_CROSS_CONFIG, normalizeConfig } from './strategy/config.js';
 
 export const SIMILARITY = {
@@ -32,7 +33,9 @@ export const SIMILARITY = {
   dayStartMin: 6 * 60, // a day runs 06:00 → 06:00 IST (night session included)
   top: 3,
   rmseScale: 0.75,    // % — typical size difference that halves-ish the size score
-  hmaScale: 0.25,     // % — same for the HMA gap
+  hmaScale: 0.25,     // % — same for the gaps between the lines
+  // Score weights (sum 1): price, the shapes of the three lines, and the gaps between them.
+  weights: { shape: 0.25, size: 0.10, hma50: 0.15, hma130: 0.10, sma50: 0.10, gap50_130: 0.15, gap50_sma: 0.08, gap130_sma: 0.07 },
   optionWeeksNeeded: 8,
 };
 
@@ -81,15 +84,15 @@ export async function ensureGiftHistory(db, fetchHistorical, { now = Date.now(),
  * Trading days (06:00 → 06:00 IST days that have candles), oldest first, each
  * with its first price and hourly slots { close, gap } (last value in each hour).
  */
-export function dayProfiles(bars, hmaFast, hmaSlow, cfg = SIMILARITY) {
+export function dayProfiles(bars, hmaFast, hmaSlow, sma = [], cfg = SIMILARITY) {
   const days = [];
   let cur = null;
   bars.forEach((b, i) => {
     const day = dayOf(b.ts, cfg);
     if (!cur || cur.day !== day) { cur = { day, start: dayAt(day, cfg), open: b.open, slots: [] }; days.push(cur); }
     const h = Math.floor((b.ts - cur.start) / (cfg.bucketMin * 60000));
-    const gap = Number.isFinite(hmaFast[i]) && Number.isFinite(hmaSlow[i]) ? ((hmaFast[i] - hmaSlow[i]) / b.close) * 100 : null;
-    cur.slots[h] = { close: b.close, gap };
+    const v = (x) => (Number.isFinite(x) ? x : null);
+    cur.slots[h] = { close: b.close, f: v(hmaFast[i]), s: v(hmaSlow[i]), m: v(sma[i]) };
   });
   // Trading days are full weekday sessions: weekend / special sessions (e.g. a
   // Sunday Muhurat hour) and stray candles don't count as a day.
@@ -108,13 +111,21 @@ export function weekdaysBetween(a, b) {
   return n;
 }
 
-/** `n` trading days from index `j` as one path: buckets[dayIndex * 24 + hour] = { pct, gap } (% from the first price). */
+/** `n` trading days from index `j` as one path: buckets[dayIndex * 24 + hour] = { pct, f, s, m, gaps } (% from the first price). */
 export function stretchOf(days, j, n, cfg = SIMILARITY) {
   const perDay = (24 * 60) / cfg.bucketMin;
   const open = days[j].open;
   const buckets = [];
   for (let d = 0; d < n; d++) {
-    days[j + d].slots.forEach((x, h) => { if (x) buckets[d * perDay + h] = { pct: ((x.close - open) / open) * 100, gap: x.gap }; });
+    days[j + d].slots.forEach((x, h) => {
+      if (!x) return;
+      const pct = (v) => (v == null ? null : ((v - open) / open) * 100);
+      const gap = (a, b) => (a == null || b == null ? null : ((a - b) / x.close) * 100);
+      buckets[d * perDay + h] = {
+        pct: pct(x.close), f: pct(x.f), s: pct(x.s), m: pct(x.m),
+        gap50_130: gap(x.f, x.s), gap50_sma: gap(x.f, x.m), gap130_sma: gap(x.s, x.m),
+      };
+    });
   }
   const last = days[j + n - 1];
   return { index: j, start: days[j].start, end: last.start + DAY_MS - 1, days: days.slice(j, j + n).map((x) => x.day), buckets };
@@ -128,26 +139,44 @@ function pearson(x, y) {
   return sxx && syy ? sxy / Math.sqrt(sxx * syy) : 0;
 }
 
-/** Score one past week against the current one over the hours both have. */
+/** Score one past stretch against the chosen one over the hours both have. */
 export function scoreWeek(cur, past, upTo, cfg = SIMILARITY) {
-  const a = [], b = [], ga = [], gb = [];
-  for (let k = 0; k <= upTo; k++) {
-    const x = cur.buckets[k], y = past.buckets[k];
-    if (!x || !y) continue;
-    a.push(x.pct); b.push(y.pct);
-    if (x.gap != null && y.gap != null) { ga.push(x.gap); gb.push(y.gap); }
-  }
-  if (a.length < (cfg.minBuckets ?? 6)) return null;
+  const pairs = (key) => {
+    const a = [], b = [];
+    for (let k = 0; k <= upTo; k++) {
+      const x = cur.buckets[k]?.[key], y = past.buckets[k]?.[key];
+      if (x != null && y != null) { a.push(x); b.push(y); }
+    }
+    return [a, b];
+  };
+  const rmseOf = (a, b) => Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0) / a.length);
+  const madOf = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
+  const enough = (a) => a.length >= (cfg.minBuckets ?? 6);
+
+  const [a, b] = pairs('pct');
+  if (!enough(a)) return null;
   const corr = pearson(a, b);
-  const rmse = Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0) / a.length);
-  const hmaMad = ga.length ? ga.reduce((s, v, i) => s + Math.abs(v - gb[i]), 0) / ga.length : null;
-  const shape = Math.max(0, corr);
-  const size = Math.exp(-rmse / cfg.rmseScale);
-  const hma = hmaMad == null ? 0 : Math.exp(-hmaMad / cfg.hmaScale);
+  const rmse = rmseOf(a, b);
+  const parts = { shape: Math.max(0, corr), size: Math.exp(-rmse / cfg.rmseScale) };
+  // Each line: half how alike its shape is, half how close its path is.
+  for (const [name, key] of [['hma50', 'f'], ['hma130', 's'], ['sma50', 'm']]) {
+    const [x, y] = pairs(key);
+    parts[name] = enough(x) ? 0.5 * Math.max(0, pearson(x, y)) + 0.5 * Math.exp(-rmseOf(x, y) / cfg.rmseScale) : null;
+  }
+  // Gaps between the lines: how close they are.
+  for (const key of ['gap50_130', 'gap50_sma', 'gap130_sma']) {
+    const [x, y] = pairs(key);
+    parts[key] = enough(x) ? Math.exp(-madOf(x, y) / cfg.hmaScale) : null;
+  }
+  // Weighted over the parts that exist (a line still warming up has none).
+  const w = cfg.weights || SIMILARITY.weights;
+  let sum = 0, wsum = 0;
+  for (const [k, wt] of Object.entries(w)) if (parts[k] != null) { sum += wt * parts[k]; wsum += wt; }
+  const pctOf = (v) => (v == null ? null : Math.round(v * 100));
   return {
-    score: Math.round(100 * (0.5 * shape + 0.25 * size + 0.25 * hma)),
-    parts: { shape: Math.round(shape * 100), size: Math.round(size * 100), hma: Math.round(hma * 100) },
-    corr: Math.round(corr * 100) / 100, rmse: Math.round(rmse * 100) / 100, hmaMad: hmaMad == null ? null : Math.round(hmaMad * 100) / 100,
+    score: Math.round((100 * sum) / wsum),
+    parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, pctOf(v)])),
+    corr: Math.round(corr * 100) / 100, rmse: Math.round(rmse * 100) / 100,
     hours: a.length,
   };
 }
@@ -178,7 +207,8 @@ export function similarWeeks(db, { now = Date.now(), from = null, to = null, cfg
   const { config } = normalizeConfig(DEFAULT_CROSS_CONFIG);
   const fast = computeHMASeries(bars, config.trend.fastPeriod);
   const slow = computeHMASeries(bars, config.trend.slowPeriod);
-  const days = dayProfiles(bars, fast, slow, cfg);
+  const sma = computeSMASeries(bars, 50);
+  const days = dayProfiles(bars, fast, slow, sma, cfg);
   const first = days.findIndex((d) => d.start >= start);
   const n = first < 0 ? 0 : days.length - first; // trading days in the range (bars stop at its end)
   const perDay = (24 * 60) / cfg.bucketMin;
