@@ -122,8 +122,8 @@ export default function SimilarWeeks() {
               <p className="gb-muted gb-sim-help">
                 {fmtRange(g.weekStart, g.weekEnd)} = {g.tradingDays} trading day{g.tradingDays === 1 ? '' : 's'} ({fmtDays(g.days)}), matched against every earlier run of {g.tradingDays} trading days in a row, starting on any weekday (weekends don't count).
                 A day runs 06:00 → 06:00 IST, night session included; the charts line up trading day by trading day.
-                Score — spacing first: gaps between the lines HMA 50–130, HMA 50–SMA 50 and HMA 130–SMA 50, 20% each (how close they are)
-                + HMA 50, HMA 130, SMA 50 shapes 10% each + price shape 10%. Each part is out of 100 on the card; Size is shown for reference only.
+                Score uses only the three lines: gaps HMA 50–130, HMA 50–SMA 50 and HMA 130–SMA 50 at 22% each (how close they are)
+                + HMA 50, HMA 130 and SMA 50 shapes at 11% each. Price isn't scored. Each part is out of 100 on the card.
               </p>
               {g.lowConfidence && <p className="gb-opt-partial gb-sim-help">Low confidence: with fewer than 3 trading days, many stretches look alike.</p>}
               <div className="gb-sim-grid">
