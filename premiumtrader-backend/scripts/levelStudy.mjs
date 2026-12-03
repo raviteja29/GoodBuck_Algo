@@ -56,10 +56,11 @@ for (let d = new Date(`${sessDay(bars[0].ts)}T00:00:00Z`); d.getTime() <= bars.a
   expiries.push(iso(e));
 }
 
-function outcome(e, dir, L, endI) {
-  const entry = bars[e].close, exp = bars[endI].close;
+// atOpen: enter at the open of bar e (market open), else at its close.
+function outcome(e, dir, L, endI, atOpen = false) {
+  const entry = atOpen ? bars[e].open : bars[e].close, exp = bars[endI].close;
   let dirWin = null;
-  for (let j = e + 1; j <= endI && dirWin == null; j++) {
+  for (let j = atOpen ? e : e + 1; j <= endI && dirWin == null; j++) {
     const fav = dir > 0 ? bars[j].high - entry : entry - bars[j].low;
     const adv = dir > 0 ? entry - bars[j].low : bars[j].high - entry;
     if (adv >= 100) dirWin = false; else if (fav >= 100) dirWin = true; // adverse first = worst case
@@ -86,16 +87,18 @@ for (let k = 1; k + 1 < expiries.length; k++) {
   const week = { expiry: tradeTo, high, low, range: high - low, touches: { High: 0, Mid: 0, Low: 0 }, sigs: [], close: bars[endI].close };
 
   // mode 'all': enter on any candle. 'skip': only if the entry candle is in NSE hours.
-  // 'carry': an entry outside NSE hours moves to the next 09:15 candle's close, if HMA 50 still points the same way.
+  // 'carry': a signal outside NSE hours is entered at the next 09:15 open, if HMA 50 never flipped back before then.
   const evalWaits = (t, dir, L, mode) => Object.fromEntries(WAITS.map((w) => {
     let e = t + w - 1;
     if (e >= endI) return [w, null];
     for (let j = t; j <= e; j++) if (slope(j) !== dir) return [w, 'failed'];
     if (mode !== 'all' && !inSession(e)) {
       if (mode === 'skip') return [w, 'off'];
-      while (e < endI && !inSession(e)) e++;
-      if (e >= endI) return [w, 'off'];
-      if (slope(e) !== dir) return [w, 'faded'];
+      // The trend must continue without a flip until NSE opens; enter at the 09:15 open.
+      let j = e + 1;
+      while (j < endI && !inSession(j)) { if (slope(j) !== dir) return [w, 'faded']; j++; }
+      if (j >= endI) return [w, 'off'];
+      return [w, outcome(j, dir, L, endI, true)];
     }
     return [w, outcome(e, dir, L, endI)];
   }));
@@ -156,9 +159,9 @@ for (const sig of [...SIGS, 'All']) {
 }
 waitTable('A. Every touch, any hour (GIFT 21h, as before)', signals, 'all');
 waitTable('B. Every touch, entry only inside NSE hours (outside = skipped)', signals, 'skip');
-waitTable('C. Every touch, outside-hours entries moved to the 09:15 candle if HMA 50 still agrees', signals, 'carry');
+waitTable('C. Every touch, outside-hours signals entered at the next 09:15 open if HMA 50 kept the same direction overnight', signals, 'carry');
 waitTable('B. First touch only, NSE hours only', signals.filter((s) => s.first), 'skip');
-waitTable('C. First touch only, moved to 09:15', signals.filter((s) => s.first), 'carry');
+waitTable('C. First touch only, entered at the next 09:15 open', signals.filter((s) => s.first), 'carry');
 
 // Touches per expiry: summary
 const tot = { High: 0, Mid: 0, Low: 0 };
