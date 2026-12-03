@@ -29,7 +29,7 @@ const EXPIRY_DAY_HOLIDAYS = new Set([
   '2025-10-21', '2026-03-03', '2026-03-31', '2026-04-14', '2026-10-20', '2026-11-10', '2026-11-24', // Tuesdays
 ]);
 const OTHER_HOLIDAYS = new Set([ // weekday holidays the day before an expiry-day holiday could fall back onto
-  '2026-05-01', '2026-05-28', '2026-06-26', '2026-09-14', '2026-10-02', '2025-10-22', '2024-04-10',
+  '2026-05-01', '2026-05-28', '2026-06-26', '2026-09-14', '2026-10-02', '2025-10-22',
 ]);
 
 const db = new DatabaseSync(DB, { readOnly: true });
@@ -37,6 +37,9 @@ const bars = db.prepare("SELECT ts, open, high, low, close FROM candles WHERE in
 if (bars.length < 1000) { console.log(`Only ${bars.length} GIFT candles in ${DB}`); process.exit(1); }
 const hma = computeHMASeries(bars, 50);
 const slope = (i) => (i < 1 || hma[i] == null || hma[i - 1] == null ? 0 : Math.sign(hma[i] - hma[i - 1]));
+const MODES = ['all', 'skip', 'carry'];
+const istMinute = (ts) => { const d = new Date(ts + IST); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+const inSession = (i) => { const d = new Date(bars[i].ts + IST); const m = istMinute(bars[i].ts); return d.getUTCDay() > 0 && d.getUTCDay() < 6 && m >= 555 && m <= 915; }; // 15m candle starting 09:15 … 15:15
 const iso = (d) => d.toISOString().slice(0, 10);
 const sessDay = (ts) => iso(new Date(ts + IST - 6 * 3600000));
 const istMs = (day, hhmm) => Date.parse(`${day}T${hhmm}:00+05:30`);
@@ -82,10 +85,18 @@ for (let k = 1; k + 1 < expiries.length; k++) {
   const endI = idx.at(-1);
   const week = { expiry: tradeTo, high, low, range: high - low, touches: { High: 0, Mid: 0, Low: 0 }, sigs: [], close: bars[endI].close };
 
-  const evalWaits = (t, dir, L) => Object.fromEntries(WAITS.map((w) => {
-    const e = t + w - 1;
+  // mode 'all': enter on any candle. 'skip': only if the entry candle is in NSE hours.
+  // 'carry': an entry outside NSE hours moves to the next 09:15 candle's close, if HMA 50 still points the same way.
+  const evalWaits = (t, dir, L, mode) => Object.fromEntries(WAITS.map((w) => {
+    let e = t + w - 1;
     if (e >= endI) return [w, null];
     for (let j = t; j <= e; j++) if (slope(j) !== dir) return [w, 'failed'];
+    if (mode !== 'all' && !inSession(e)) {
+      if (mode === 'skip') return [w, 'off'];
+      while (e < endI && !inSession(e)) e++;
+      if (e >= endI) return [w, 'off'];
+      if (slope(e) !== dir) return [w, 'faded'];
+    }
     return [w, outcome(e, dir, L, endI)];
   }));
 
@@ -102,7 +113,7 @@ for (let k = 1; k + 1 < expiries.length; k++) {
       if (t != null) {
         const dir = slope(t);
         const sig = `${name} ${dir > 0 ? 'rising' : 'falling'}`;
-        signals.push({ sig, first, expiry: tradeTo, byWait: evalWaits(t, dir, L) });
+        signals.push({ sig, first, expiry: tradeTo, inSess: inSession(t), byMode: Object.fromEntries(MODES.map((m) => [m, evalWaits(t, dir, L, m)])) });
         week.sigs.push(`${name[0]}${dir > 0 ? '↑' : '↓'}`);
       }
       first = false;
@@ -121,22 +132,33 @@ const SIGS = ['High falling', 'High rising', 'Mid falling', 'Mid rising', 'Low r
 console.log(`GIFT NIFTY 15m: ${fmtDay(sessDay(bars[0].ts))} → ${fmtDay(sessDay(lastBar))}, ${bars.length} candles, ${weeks.length} complete expiry weeks`);
 console.log(`Expiries moved for holidays: ${expiries.filter((e) => ![2, 4].includes(new Date(`${e}T00:00:00Z`).getUTCDay()) || (e < TUESDAY_FROM ? new Date(`${e}T00:00:00Z`).getUTCDay() !== 4 : new Date(`${e}T00:00:00Z`).getUTCDay() !== 2)).map(fmtDay).join(', ') || 'none'}`);
 
-function waitTable(title, list) {
+function waitTable(title, list, mode = 'all') {
   console.log(`\n## ${title}\n`);
-  console.log('| Signal | Entry | Turns | Turned back | Trades | Expiry beyond level | Strike 100 beyond | Strike 200 beyond | Strike 300 beyond | +100 before −100 | Avg pts to expiry |');
-  console.log('|---|---|---|---|---|---|---|---|---|---|---|');
+  console.log('| Signal | Entry | Turns | Turned back | Not tradable | Trades | Expiry beyond level | Strike 100 beyond | Strike 200 beyond | Strike 300 beyond | +100 before −100 | Avg pts to expiry |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const sig of [...SIGS, 'All']) {
     const g = sig === 'All' ? list : list.filter((s) => s.sig === sig);
     for (const w of WAITS) {
-      const outs = g.map((s) => s.byWait[w]);
-      const ok = outs.filter((o) => o && o !== 'failed'), n = ok.length;
+      const outs = g.map((s) => s.byMode[mode][w]);
+      const ok = outs.filter((o) => o && typeof o === 'object'), n = ok.length;
       const c = (f) => pct(ok.filter(f).length, n);
-      console.log(`| ${w === 1 ? sig : ''} | ${['15 min', '1 hr', '2 hr'][WAITS.indexOf(w)]} | ${w === 1 ? g.length : ''} | ${outs.filter((o) => o === 'failed').length} | ${n} | ${c((o) => o.lvl0)} | ${c((o) => o.lvl100)} | ${c((o) => o.lvl200)} | ${c((o) => o.lvl300)} | ${c((o) => o.dirWin)} | ${avg(ok.map((o) => o.expMove))} |`);
+      console.log(`| ${w === 1 ? sig : ''} | ${['15 min', '1 hr', '2 hr'][WAITS.indexOf(w)]} | ${w === 1 ? g.length : ''} | ${outs.filter((o) => o === 'failed').length} | ${outs.filter((o) => o === 'off' || o === 'faded').length} | ${n} | ${c((o) => o.lvl0)} | ${c((o) => o.lvl100)} | ${c((o) => o.lvl200)} | ${c((o) => o.lvl300)} | ${c((o) => o.dirWin)} | ${avg(ok.map((o) => o.expMove))} |`);
     }
   }
 }
-waitTable('Every touch: HMA 50 turned, entry after 15 min / 1 hr / 2 hr', signals);
-waitTable('First touch of each level per week only', signals.filter((s) => s.first));
+console.log('\n## When the HMA 50 turns happen\n');
+console.log('| Signal | Turns | In NSE hours (09:15–15:30) | Outside NSE hours |');
+console.log('|---|---|---|---|');
+for (const sig of [...SIGS, 'All']) {
+  const g = sig === 'All' ? signals : signals.filter((s) => s.sig === sig);
+  const n = g.filter((s) => s.inSess).length;
+  console.log(`| ${sig} | ${g.length} | ${n} (${pct(n, g.length)}) | ${g.length - n} (${pct(g.length - n, g.length)}) |`);
+}
+waitTable('A. Every touch, any hour (GIFT 21h, as before)', signals, 'all');
+waitTable('B. Every touch, entry only inside NSE hours (outside = skipped)', signals, 'skip');
+waitTable('C. Every touch, outside-hours entries moved to the 09:15 candle if HMA 50 still agrees', signals, 'carry');
+waitTable('B. First touch only, NSE hours only', signals.filter((s) => s.first), 'skip');
+waitTable('C. First touch only, moved to 09:15', signals.filter((s) => s.first), 'carry');
 
 // Touches per expiry: summary
 const tot = { High: 0, Mid: 0, Low: 0 };
