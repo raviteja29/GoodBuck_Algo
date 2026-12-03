@@ -48,6 +48,125 @@ function LevelTable({ rows, title, caption }) {
   );
 }
 
+const zoneShort = { 'above High': '>H', 'Mid–High': 'M–H', 'Low–Mid': 'L–M', 'below Low': '<L' };
+
+function toCsv(rows) {
+  const head = ['Predicted day', 'Fixed week from', 'Expiry', 'Rolling day', 'Position', 'High', 'Mid', 'Low', 'Predicted', 'Vote', 'Predicted touches', 'Predicted close',
+    'Prev 15:30 close', 'Actual pts', 'Range pts', 'Touched', 'Closed', 'Right',
+    'Expiry day', 'Pts to expiry', 'Touched till expiry', 'Expiry closed', 'Right at expiry',
+    ...[1, 2, 3].flatMap((i) => [`Match ${i} week`, `Match ${i} week score`, `Match ${i} day`, `Match ${i} day score`, `Match ${i} combined`, `Match ${i} next day %`])];
+  const q = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const lines = rows.map((r) => [
+    r.day, r.week[0], r.week[1], r.rolling, `+${r.pos}`, ...r.levels, r.dir, `${r.agree}/${r.of}`, r.predTouch || 'none', r.predZone,
+    r.rollClose, r.chg, r.range, r.touched || 'none', r.zone, r.right ? 'yes' : 'no',
+    r.expiry?.day, r.expiry?.chg, r.expiry ? r.expiry.touched || 'none' : '', r.expiry?.zone, r.expiry ? (r.expiry.right ? 'yes' : 'no') : '',
+    ...[0, 1, 2].flatMap((i) => { const m = r.matches[i]; return m ? [`${m.week[0]} → ${m.week[1]}`, m.wScore, `${m.day} (+${m.pos})`, m.dScore, m.combined, m.chgPct] : ['', '', '', '', '', '']; }),
+  ].map(q).join(','));
+  return [head.map(q).join(','), ...lines].join('\n');
+}
+
+function download(rows) {
+  const url = URL.createObjectURL(new Blob([toCsv(rows)], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `next-day-predictions-${rows[0]?.day || 'all'}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Every walk-forward prediction, newest first; filters; tap a row for its 3 matches. */
+function PredictionList({ total }) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState(null);
+  const [dir, setDir] = useState('all');
+  const [result, setResult] = useState('all');
+  const [vote, setVote] = useState('all');
+  const [shown, setShown] = useState(50);
+  const [expanded, setExpanded] = useState(null);
+
+  useEffect(() => {
+    if (!open || rows) return;
+    OptionsService.nextDayRows().then((d) => setRows(d.rows || [])).catch((e) => setError(e.message));
+  }, [open, rows]);
+
+  const list = (rows || []).filter((r) => (dir === 'all' || r.dir === dir)
+    && (result === 'all' || (result === 'right') === r.right)
+    && (vote === 'all' || `${r.agree}` === vote));
+  const rightN = list.filter((r) => r.right).length;
+  const sel = (value, set, opts, label) => (
+    <label>{label} <select className="gb-opt-select" value={value} onChange={(e) => { set(e.target.value); setShown(50); }}>
+      {opts.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+    </select></label>
+  );
+
+  return (
+    <div className="gb-card gb-nd-block">
+      <button type="button" className="gb-nd-toggle" aria-expanded={open} onClick={() => setOpen((x) => !x)}>
+        <span aria-hidden="true">{open ? '▾' : '▸'}</span> All predictions ({total})
+      </button>
+      {open && (
+        <>
+          {error && <p className="gb-nd-note" role="alert">{error}</p>}
+          {!rows && !error && <p className="gb-muted gb-nd-note">Loading predictions…</p>}
+          {rows && (
+            <>
+              <div className="gb-nd-filters">
+                {sel(dir, setDir, [['all', 'All'], ['up', 'Up'], ['down', 'Down']], 'Predicted')}
+                {sel(vote, setVote, [['all', 'All'], ['3', '3 of 3'], ['2', '2 of 3']], 'Vote')}
+                {sel(result, setResult, [['all', 'All'], ['right', 'Right'], ['wrong', 'Wrong']], 'Result')}
+                <span className="gb-muted">{list.length} shown · {pct(rightN, list.length)} right</span>
+                <button type="button" className="gb-btn gb-btn-secondary gb-cc-small" onClick={() => download(list)} disabled={!list.length}>Download CSV</button>
+              </div>
+              <div className="gb-table-wrap">
+                <table className="gb-table">
+                  <thead>
+                    <tr>
+                      <th className="gb-l">Day</th><th>Predicted</th><th>Actual</th><th className="gb-hide-sm">Range</th>
+                      <th className="gb-hide-sm">Touched</th><th className="gb-hide-sm">Closed</th><th className="gb-hide-sm">Till expiry</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.slice(0, shown).map((r) => {
+                      const isOpen = expanded === r.day;
+                      return (
+                        <React.Fragment key={r.day}>
+                          <tr className="gb-nd-row" onClick={() => setExpanded(isOpen ? null : r.day)} aria-expanded={isOpen}>
+                            <td className="gb-l">{fmtDay(r.day, true)} <span className="gb-muted">{isOpen ? '▾' : '▸'}</span></td>
+                            <td><Dir dir={r.dir} /> <span className="gb-muted">{r.agree}/{r.of}</span></td>
+                            <td className={r.chg > 0 ? 'gb-pos' : 'gb-neg'}>{signed(Math.round(r.chg))} {r.right ? '✓' : '✗'}</td>
+                            <td className="gb-hide-sm">{n0(r.range)}</td>
+                            <td className="gb-hide-sm">{r.touched || '—'}</td>
+                            <td className="gb-hide-sm">{zoneShort[r.zone] || r.zone}</td>
+                            <td className="gb-hide-sm">{r.expiry ? `${signed(Math.round(r.expiry.chg))} ${r.expiry.right ? '✓' : '✗'} · ${zoneShort[r.expiry.zone]}` : '—'}</td>
+                          </tr>
+                          {isOpen && (
+                            <tr className="gb-nd-detail">
+                              <td colSpan={7} className="gb-l">
+                                <div>Week {fmtDay(r.week[0])} → {fmtDay(r.week[1])} (H {n0(r.levels[0])} · M {n0(r.levels[1])} · L {n0(r.levels[2])}) + {fmtDay(r.rolling)} (+{r.pos}) · prev 15:30 close {n0(r.rollClose)}</div>
+                                <div className="gb-muted">Predicted touches {r.predTouch || 'none'} · close {r.predZone} | Actual range {n0(r.range)} · touched {r.touched || 'none'} · closed {r.zone}{r.expiry ? ` | Expiry ${fmtDay(r.expiry.day)}: ${signed(Math.round(r.expiry.chg))} pts, touched ${r.expiry.touched || 'none'}, closed ${r.expiry.zone}` : ''}</div>
+                                {r.matches.map((m, i) => (
+                                  <div key={i}>#{i + 1} {fmtDay(m.week[0], true)} → {fmtDay(m.week[1])} ({m.wScore}) · day {fmtDay(m.day)} +{m.pos} ({m.dScore}) · combined {m.combined} → {fmtDay(m.next)} <span className={m.chgPct > 0 ? 'gb-pos' : 'gb-neg'}>{signed(m.chgPct, '%')}</span></div>
+                                ))}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {shown < list.length && (
+                <button type="button" className="gb-btn gb-btn-secondary gb-cc-small gb-nd-more" onClick={() => setShown((x) => x + 100)}>Show more ({list.length - shown} left)</button>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** "Predict next day": similar week (fixed expiry week) × rolling similar day → the next session, with its walk-forward backtest. */
 export default function NextDayCard() {
   const [data, setData] = useState(null);
@@ -172,13 +291,14 @@ export default function NextDayCard() {
           {B && (
             <>
               <div className="gb-card gb-nd-block">
-                <div className="gb-nd-sub">Backtest · {B.predictions} predictions ({fmtDay(v.history.from, true)} → {fmtDay(v.history.to, true)}, walk-forward)</div>
+                <div className="gb-nd-sub">Backtest · {B.predictions} predictions ({fmtDay(B.firstDay || v.history.from, true)} → {fmtDay(B.lastDay || v.history.to, true)}, walk-forward)</div>
                 <div className="gb-nd-facts">
                   <span>Direction right <b>{pct(B.dirRight, B.predictions)}</b></span>
                   <span className="gb-muted">vs always "up" {pct(B.upDays, B.predictions)} · always "down" {pct(B.predictions - B.upDays, B.predictions)}</span>
                 </div>
                 <p className="gb-muted gb-nd-note">Each prediction only used data from before its week. If a predicted row looks like "All days", the direction adds nothing there.</p>
               </div>
+              <PredictionList total={B.predictions} />
               <LevelTable rows={B.next} title="Key levels · next day (09:15–15:30)" caption="The fixed week's High / Mid / Low on the predicted session. Closes = the 15:30 close." />
               <LevelTable rows={B.expiry} title="Key levels · until expiry" caption="From the predicted day's 09:15 to the expiry's 15:30 close (all GIFT hours in between count for touches)." />
               <div className="gb-card gb-nd-block">

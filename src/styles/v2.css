@@ -415,5 +415,11 @@
 .gb-nd-levels { display: flex; gap: 16px; font-size: 14px; color: var(--gb-text-2); }
 .gb-nd-levels b { color: var(--gb-text); }
 .gb-nd-facts { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 14px; }
+.gb-nd-toggle { background: none; border: 0; color: var(--gb-text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; padding: 0 20px; }
+.gb-nd-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--gb-text-2); }
+.gb-nd-filters label { display: flex; align-items: center; gap: 6px; }
+.gb-nd-row { cursor: pointer; }
+.gb-table tr.gb-nd-detail td { white-space: normal; font-size: 13px; line-height: 1.6; border-top: 0; padding-top: 0; }
+.gb-nd-more { align-self: center; margin-bottom: 8px; }
 .gb-table tr.gb-nd-base td { color: var(--gb-text-2); background: var(--gb-fill, rgba(127, 127, 127, 0.06)); }
 @media (max-width: 600px) { .gb-nd-block > :not(.gb-table-wrap) { padding: 0 14px; } .gb-nd-dir { font-size: 20px; } }
