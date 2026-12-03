@@ -1,4 +1,4 @@
-// NIFTY weekly expiry dates for the analysis scripts.
+// NIFTY weekly expiry dates (analysis: level study, next-day prediction).
 // Thursday until Aug 2025, Tuesday from 1 Sep 2025; a holiday moves it to the previous trading day.
 
 export const TUESDAY_FROM = '2025-09-01';

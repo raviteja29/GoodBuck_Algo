@@ -12,7 +12,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { computeHMASeries } from '../strategy/indicators.js';
-import { expiryDates, TUESDAY_FROM } from './expiries.mjs';
+import { expiryDates, TUESDAY_FROM } from '../expiries.js';
 
 const arg = (k) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1];
 const DB = arg('db') || process.env.DB_PATH || new URL('../data/goodbuck.db', import.meta.url).pathname;

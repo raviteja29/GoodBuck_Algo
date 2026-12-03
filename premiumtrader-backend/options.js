@@ -10,6 +10,7 @@ import { runCrossPullback } from './strategy/rules/crossPullback.js';
 import { getCandles, todayIST } from './candles.js';
 import { computeHMASeries, computeSMASeries } from './strategy/indicators.js';
 import { similarWeeks, optionSimilarityStatus } from './similarity.js';
+import { nextDayResult } from './nextDay.js';
 
 const IST_OFFSET_MS = 330 * 60000;
 const SESSION_START_MIN = 9 * 60 + 15;
@@ -209,7 +210,7 @@ export function chartData(db, { token, minutes = 15 }) {
   };
 }
 
-export function optionsRouter(db, { verifyToken }) {
+export function optionsRouter(db, { verifyToken, nextDayRun, dbPath } = {}) {
   const r = express.Router();
   r.use(requireSession(db, verifyToken));
 
@@ -225,6 +226,11 @@ export function optionsRouter(db, { verifyToken }) {
     const from = typeof req.query.from === 'string' ? req.query.from : null;
     const to = typeof req.query.to === 'string' ? req.query.to : null;
     res.json({ gift: similarWeeks(db, { from, to }), options: optionSimilarityStatus(db) });
+  });
+
+  // Predict next day (similar week × rolling day) + its 3-year backtest; computed in the background, cached per day.
+  r.get('/next-day', (req, res) => {
+    res.json(nextDayResult(db, { dbPath, run: nextDayRun }));
   });
 
   r.get('/chart', (req, res) => {

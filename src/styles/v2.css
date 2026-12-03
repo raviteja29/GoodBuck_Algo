@@ -406,3 +406,14 @@
 .gb-sim-quick { display: flex; gap: 8px; margin-left: auto; }
 .gb-sim-quick [aria-pressed='true'] { border-color: var(--gb-blue, #0A84FF); }
 @media (max-width: 600px) { .gb-sim-quick { margin-left: 0; } }
+.gb-nd-block { padding: 16px 0 4px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gb-nd-block > :not(.gb-table-wrap) { padding: 0 20px; }
+.gb-nd-sub { font-weight: 600; }
+.gb-nd-note { margin: 0; font-size: 13px; }
+.gb-nd-head { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
+.gb-nd-dir { font-size: 24px; }
+.gb-nd-levels { display: flex; gap: 16px; font-size: 14px; color: var(--gb-text-2); }
+.gb-nd-levels b { color: var(--gb-text); }
+.gb-nd-facts { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 14px; }
+.gb-table tr.gb-nd-base td { color: var(--gb-text-2); background: var(--gb-fill, rgba(127, 127, 127, 0.06)); }
+@media (max-width: 600px) { .gb-nd-block > :not(.gb-table-wrap) { padding: 0 14px; } .gb-nd-dir { font-size: 20px; } }
