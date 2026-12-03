@@ -230,7 +230,10 @@ export function optionsRouter(db, { verifyToken, nextDayRun, dbPath } = {}) {
 
   // Predict next day (similar week × rolling day) + its 3-year backtest; computed in the background, cached per day.
   r.get('/next-day', (req, res) => {
-    res.json(nextDayResult(db, { dbPath, run: nextDayRun }));
+    const v = nextDayResult(db, { dbPath, run: nextDayRun });
+    if (req.query.rows) return res.json({ status: v.rows ? 'ok' : v.status, rows: v.rows || v.previous?.rows || [] });
+    const lite = (x) => (x && x.rows ? { ...x, rows: undefined } : x);
+    res.json(lite({ ...v, previous: lite(v.previous) }));
   });
 
   r.get('/chart', (req, res) => {

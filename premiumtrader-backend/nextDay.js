@@ -286,11 +286,25 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
     thisWeek,
     backtest: {
       predictions: rows.length,
+      firstDay: rows[0]?.day ?? null, lastDay: rows.at(-1)?.day ?? null,
       dirRight: rows.filter((r) => sideOk(r.p.dir, r.next.close, r.rollClose)).length,
       upDays: rows.filter((r) => r.next.close > r.rollClose).length,
       next: levelTable('next'), expiry: levelTable('expiry'),
       touches: touchTable,
     },
+    // Every walk-forward prediction, newest first (served only when asked for: ?rows=1).
+    rows: rows.slice().reverse().map((r) => {
+      const t = (x) => LEVELS.filter((k) => x.touched[k]).map((k) => k[0]).join('');
+      return {
+        day: r.day, rolling: r.from, week: [r.w.from, r.w.expiry], pos: r.k,
+        levels: [r2(r.w.levels.High), r2(r.w.levels.Mid), r2(r.w.levels.Low)],
+        dir: r.p.dir, agree: r.p.agree, of: r.p.of, predTouch: t({ touched: Object.fromEntries(LEVELS.map((k) => [k, r.p.touch[k] >= 2])) }), predZone: r.p.zone,
+        rollClose: r2(r.rollClose), chg: r2(r.next.chg), range: r2((r.next.rangePct / 100) * r.rollClose), touched: t(r.next), zone: r.next.zone,
+        right: sideOk(r.p.dir, r.next.close, r.rollClose),
+        expiry: r.exp ? { day: r.w.nextExpiry, chg: r2(r.exp.close - r.rollClose), touched: t(r.exp), zone: r.exp.zone, right: sideOk(r.p.dir, r.exp.close, r.rollClose) } : null,
+        matches: r.p.top.map((m) => ({ week: [days[m.j].day, days[m.e].day], wScore: m.wScore, day: days[m.c].day, pos: m.o, dScore: m.dScore, combined: Math.round(m.combined), next: m.next.day, chgPct: r2(m.next.chgPct) })),
+      };
+    }),
   };
 }
 
@@ -308,7 +322,7 @@ export function buildNextDay(db, { now = Date.now(), cfg = SIMILARITY } = {}) {
 }
 
 // ---- cache + background worker (the 3-year walk-forward takes a while; never block requests) ----
-const CACHE_KEY = 'next_day_cache_v1';
+const CACHE_KEY = 'next_day_cache_v2';
 const state = { key: null, value: null, running: false, error: null };
 
 const cacheKeyFor = (db, now) => {
