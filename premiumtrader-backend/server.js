@@ -165,7 +165,7 @@ const kiteFor = (token) => {
 // Saved strategies (Phase 1) and server-side backtests (Phase 2)
 app.use('/api/strategies', strategiesRouter(db, { verifyToken }));
 app.use('/api/backtests', backtestsRouter(db, { verifyToken, kiteFor }));
-app.use('/api/options', optionsRouter(db, { verifyToken }));
+app.use('/api/options', optionsRouter(db, { verifyToken, dbPath: process.env.DB_PATH || DEFAULT_DB_PATH }));
 
 // 3) Define routes after json parser
 app.post('/api/generate_session', async (req, res) => {

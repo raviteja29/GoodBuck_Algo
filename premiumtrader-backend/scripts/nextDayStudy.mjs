@@ -17,7 +17,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { computeHMASeries, computeSMASeries } from '../strategy/indicators.js';
 import { SIMILARITY, dayProfiles, stretchOf, scoreWeek, weekdaysBetween } from '../similarity.js';
-import { expiryDates } from './expiries.mjs';
+import { expiryDates } from '../expiries.js';
 
 const arg = (k) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1];
 const DB = arg('db') || process.env.DB_PATH || new URL('../data/goodbuck.db', import.meta.url).pathname;
