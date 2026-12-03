@@ -12,6 +12,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { computeHMASeries } from '../strategy/indicators.js';
+import { expiryDates, TUESDAY_FROM } from './expiries.mjs';
 
 const arg = (k) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1];
 const DB = arg('db') || process.env.DB_PATH || new URL('../data/goodbuck.db', import.meta.url).pathname;
@@ -20,18 +21,6 @@ const LOOK = 8;            // a turn must start within 8 candles (2h) of the tou
 const WAITS = [1, 4, 8];   // candles the new direction must hold before entry: 15m, 1h, 2h
 const GAP = 8;             // a re-touch counts 8+ candles after the previous one, once price has left the level
 const IST = 330 * 60000;
-const TUESDAY_FROM = '2025-09-01'; // NIFTY weekly expiry moved from Thursday to Tuesday
-
-// NSE holidays that fell on an expiry weekday (Thursday until Aug 2025, Tuesday after).
-// Only these move an expiry (to the previous trading day). 2026 is from the NSE circular; earlier years: please verify.
-const EXPIRY_DAY_HOLIDAYS = new Set([
-  '2023-06-29', '2024-04-11', '2024-08-15', '2025-04-10', '2025-05-01', // Thursdays
-  '2025-10-21', '2026-03-03', '2026-03-31', '2026-04-14', '2026-10-20', '2026-11-10', '2026-11-24', // Tuesdays
-]);
-const OTHER_HOLIDAYS = new Set([ // weekday holidays the day before an expiry-day holiday could fall back onto
-  '2026-05-01', '2026-05-28', '2026-06-26', '2026-09-14', '2026-10-02', '2025-10-22',
-]);
-
 const db = new DatabaseSync(DB, { readOnly: true });
 const bars = db.prepare("SELECT ts, open, high, low, close FROM candles WHERE instrument_token = ? AND interval = '15minute' ORDER BY ts").all(TOKEN);
 if (bars.length < 1000) { console.log(`Only ${bars.length} GIFT candles in ${DB}`); process.exit(1); }
@@ -45,16 +34,7 @@ const sessDay = (ts) => iso(new Date(ts + IST - 6 * 3600000));
 const istMs = (day, hhmm) => Date.parse(`${day}T${hhmm}:00+05:30`);
 const fmtDay = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', timeZone: 'UTC' });
 
-// Expiries from the first data week to today.
-const expiries = [];
-for (let d = new Date(`${sessDay(bars[0].ts)}T00:00:00Z`); d.getTime() <= bars.at(-1).ts + 8 * 86400000; d.setUTCDate(d.getUTCDate() + 1)) {
-  const day = iso(d);
-  const wd = d.getUTCDay();
-  if (!((day < TUESDAY_FROM && wd === 4) || (day >= TUESDAY_FROM && wd === 2))) continue;
-  const e = new Date(d);
-  while (EXPIRY_DAY_HOLIDAYS.has(iso(e)) || OTHER_HOLIDAYS.has(iso(e)) || [0, 6].includes(e.getUTCDay())) e.setUTCDate(e.getUTCDate() - 1);
-  expiries.push(iso(e));
-}
+const expiries = expiryDates(sessDay(bars[0].ts), iso(new Date(bars.at(-1).ts + 8 * 86400000)));
 
 // atOpen: enter at the open of bar e (market open), else at its close.
 function outcome(e, dir, L, endI, atOpen = false) {
