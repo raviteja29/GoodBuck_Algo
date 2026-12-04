@@ -219,11 +219,11 @@ function StatsTable({ rows, first = 'Trades' }) {
 }
 
 function tradesCsv(list) {
-  const head = ['Day', 'Side', 'Vote', 'Entry time', 'Entry', 'SL', 'Risk pts', 'Entry zone', 'High', 'Mid', 'Low', 'Exit time', 'Exit', 'Exit reason', 'Pts', 'R', 'Lot', '₹', 'Carried'];
+  const head = ['Day', 'Side', 'Type', 'Vote', 'Touch time', 'Entry time', 'Entry', 'SL', 'Risk pts', 'Entry zone', 'High', 'Mid', 'Low', 'Runs to expiry', 'Exit time', 'Exit', 'Exit reason', 'Pts', 'R', 'Lot', '₹', 'Carried'];
   const q = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
   const at = (ms) => { const d = new Date(ms + 330 * 60000); return d.toISOString().slice(0, 16).replace('T', ' '); };
   return [head.map(q).join(','), ...list.map((t) => [
-    t.day, t.side, `${t.agree}/${t.of}`, at(t.entryAt), t.entry, t.sl, t.risk, t.zone, ...t.levels, at(t.exitAt), t.exit, t.reason,
+    t.day, t.side, t.kind, `${t.agree}/${t.of}`, at(t.touchAt), at(t.entryAt), t.entry, t.sl, t.risk, t.zone, ...t.levels, t.expiry, at(t.exitAt), t.exit, t.reason,
     t.pts, Math.round((t.pts / t.risk) * 100) / 100, t.lot, t.rs, t.carried ? 'yes' : 'no',
   ].map(q).join(','))].join('\n');
 }
@@ -258,9 +258,11 @@ function LevelTradesSection({ T }) {
     <div className="gb-card gb-nd-block">
       <div className="gb-nd-sub">Prediction + HMA trend trades · exits at the week levels</div>
       <p className="gb-muted gb-nd-note">
-        Short when the prediction says Down, HMA 50 has crossed below HMA 130 and slopes down, and price touches HMA 50 (09:15–15:30). Long is the mirror.
-        SL = highest high (short) / lowest low (long) since HMA 50 last turned. Skipped if the SL is more than {T.maxRisk} pts away. One trade at a time.
-        Exits are checked only on 09:15–15:30 candles; otherwise the trade carries to the next day, until expiry at most. A gap past the SL overnight exits at the 09:15 open, so a loss can be bigger than the risk ("gaps past SL"). Levels = the fixed week&apos;s High / Mid / Low.
+        Short (long is the mirror): HMA 50 crosses below HMA 130; the first touch of HMA 50 while it slopes down, at any hour, marks the level and fixes the SL
+        (highest high since HMA 50 last turned up; no setup if more than {T.maxRisk} pts away). Entry at the level on a 09:15–15:30 candle: at once if the touch was in session,
+        otherwise when price comes back to it. Re-entries at the level until the SL is hit or the next cross. Only when the entry day&apos;s prediction agrees.
+        One short and one long can be open together, each with its own SL. Exits are checked only on 09:15–15:30 candles; otherwise the trade carries on, until expiry at most
+        (entered on expiry day → the next expiry). A gap past the SL overnight exits at the 09:15 open, so a loss can be bigger than the risk ("gaps past SL"). Levels = the fixed week&apos;s High / Mid / Low.
         R = points ÷ risk. ₹ = points × lot (futures-equivalent, before costs; lot {lots}).
       </p>
 
@@ -300,7 +302,7 @@ function LevelTradesSection({ T }) {
                 <table className="gb-table">
                   <thead>
                     <tr>
-                      <th className="gb-l">Entry</th><th>Side</th><th>Vote</th><th>Price</th><th>SL · risk</th><th className="gb-hide-sm">Zone</th>
+                      <th className="gb-l">Entry</th><th>Side</th><th>Type</th><th>Vote</th><th>Price</th><th>SL · risk</th><th className="gb-hide-sm">Zone</th>
                       <th>Exit</th><th>Reason</th><th>Pts</th><th>₹</th>
                     </tr>
                   </thead>
@@ -309,6 +311,7 @@ function LevelTradesSection({ T }) {
                       <tr key={`${t.entryAt}-${t.side}`}>
                         <td className="gb-l">{fmtAt(t.entryAt)}</td>
                         <td className={t.side === 'short' ? 'gb-neg' : 'gb-pos'}>{t.side === 'short' ? 'Short' : 'Long'}</td>
+                        <td title={t.kind === 'touch' ? '' : `Touched ${fmtAt(t.touchAt)}`}>{t.kind === 'touch' ? 'Touch' : t.kind === 'level' ? `Level (${fmtAt(t.touchAt)})` : 'Re-entry'}</td>
                         <td>{t.agree}/{t.of}</td>
                         <td>{n0(t.entry)}</td>
                         <td>{n0(t.sl)} · {n0(t.risk)}</td>

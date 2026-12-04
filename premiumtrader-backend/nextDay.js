@@ -262,7 +262,9 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
   touchTable.push(tradeLine('All first touches', judged));
 
   // Prediction + HMA 50/130 trend trades with week-level exits (see levelTrades.js).
-  const predDays = new Map(rows.filter((r) => r.w.nextExpiry).map((r) => [r.day, { dir: r.p.dir, agree: r.p.agree, of: r.p.of, levels: r.w.levels, expiry: r.w.nextExpiry }]));
+  // A trade entered on expiry day runs to the next expiry.
+  const runsTo = (day, exp) => (day < exp ? exp : expiries.find((x) => x > day) || null);
+  const predDays = new Map(rows.filter((r) => r.w.nextExpiry).map((r) => [r.day, { dir: r.p.dir, agree: r.p.agree, of: r.p.of, levels: r.w.levels, expiry: runsTo(r.day, r.w.nextExpiry) }]));
   const level = levelTradeTables({ bars, fast, slow, days: predDays });
 
   const outMatch = (m) => ({
@@ -331,7 +333,7 @@ export function buildNextDay(db, { now = Date.now(), cfg = SIMILARITY } = {}) {
 }
 
 // ---- cache + background worker (the 3-year walk-forward takes a while; never block requests) ----
-const CACHE_KEY = 'next_day_cache_v3';
+const CACHE_KEY = 'next_day_cache_v4';
 const state = { key: null, value: null, running: false, error: null };
 
 const cacheKeyFor = (db, now) => {

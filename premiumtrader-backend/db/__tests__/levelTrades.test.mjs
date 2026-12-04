@@ -28,18 +28,23 @@ function setup() {
   return { bars, days, fast: computeHMASeries(bars, 50), slow: computeHMASeries(bars, 130) };
 }
 
-test('trend trades: in-session entries matching the prediction, one at a time, risk capped', () => {
+test('trend trades: in-session entries at the level, matching the prediction, one per side, risk capped', () => {
   const { bars, days, fast, slow } = setup();
   for (const exit of ['mid', 'far', 'split', 'day', 'expiry']) {
     const trades = simulateLevelTrades({ bars, fast, slow, days, exit });
     assert.ok(trades.length > 5, `${exit}: some trades`);
     const sorted = [...trades].sort((a, b) => a.entryTs - b.entryTs);
-    sorted.forEach((t, i) => {
+    const lastExit = { short: -Infinity, long: -Infinity };
+    sorted.forEach((t) => {
       const m = istMin(t.entryTs), me = istMin(t.exitTs);
       assert.ok(m >= 555 && m < 930 && me >= 555 && me < 930, 'entry and exit in 09:15–15:30');
       assert.ok(t.risk > 0 && t.risk <= 200);
       assert.equal(t.side === 'short' ? 'down' : 'up', days.get(t.day).dir);
-      if (i) assert.ok(t.entryTs > sorted[i - 1].exitTs, 'one trade at a time');
+      assert.ok(t.entryTs > lastExit[t.side], 'one open trade per side');
+      lastExit[t.side] = t.exitTs;
+      assert.ok(['touch', 'level', 're-entry'].includes(t.kind));
+      assert.ok(t.touchTs <= t.entryTs);
+      if (t.kind === 'touch') assert.equal(t.touchTs, t.entryTs);
       // A loss beyond the risk only comes from a gap past the SL, filled at a later day's 09:15 open.
       if (t.pts < -t.risk - 0.01) assert.ok(t.carried && me === 555, 'loss beyond risk = gap at 09:15');
       if (exit === 'day') assert.equal(t.exitDay, t.day);
@@ -47,6 +52,11 @@ test('trend trades: in-session entries matching the prediction, one at a time, r
       if (exit === 'mid') assert.ok(t.side === 'short' ? t.entry > 24000 : t.entry < 24000, 'Mid beyond the entry');
     });
   }
+  // Levels marked outside hours are entered later, and re-entries happen.
+  const all = simulateLevelTrades({ bars, fast, slow, days, exit: 'expiry', filter: 'none' });
+  assert.ok(all.some((t) => t.kind === 'level' && istMin(t.touchTs) >= 930), 'a level marked after 15:30 entered later');
+  const day = simulateLevelTrades({ bars, fast, slow, days, exit: 'day', filter: 'none' });
+  assert.ok(day.some((t) => t.kind === 're-entry'), 're-entries after a same-day exit');
   const any = simulateLevelTrades({ bars, fast, slow, days, exit: 'day', filter: 'none' });
   assert.ok(any.length >= simulateLevelTrades({ bars, fast, slow, days, exit: 'day' }).length);
 });
