@@ -12,6 +12,7 @@
 // over all GIFT hours (each match uses its own week's levels).
 // Backtest windows: next day (09:15–15:30) and until expiry (to the expiry's 15:30 close).
 // Cross Pullback first touches made 09:15–15:00 are traded to the stop or the 15:30 close.
+// Prediction-filtered HMA 50/130 trend trades with week-level exits: levelTrades.js.
 
 import { Worker } from 'node:worker_threads';
 import { SIMILARITY, dayProfiles, stretchOf, scoreWeek, weekdaysBetween } from './similarity.js';
@@ -22,6 +23,7 @@ import { getCandles, todayIST } from './candles.js';
 import { getMeta, setMeta } from './db/index.js';
 import { addDays, toInputDate } from './strategy/session.js';
 import { expiryDates } from './expiries.js';
+import { levelTradeTables } from './levelTrades.js';
 
 export const NEXT_DAY = {
   top: 3,
@@ -259,6 +261,10 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
   }
   touchTable.push(tradeLine('All first touches', judged));
 
+  // Prediction + HMA 50/130 trend trades with week-level exits (see levelTrades.js).
+  const predDays = new Map(rows.filter((r) => r.w.nextExpiry).map((r) => [r.day, { dir: r.p.dir, agree: r.p.agree, of: r.p.of, levels: r.w.levels, expiry: r.w.nextExpiry }]));
+  const level = levelTradeTables({ bars, fast, slow, days: predDays });
+
   const outMatch = (m) => ({
     weekFrom: days[m.j].day, weekTo: days[m.e].day, weekScore: m.wScore, day: days[m.c].day, position: m.o, dayScore: m.dScore,
     combined: Math.round(m.combined), next: { day: m.next.day, chgPct: r2(m.next.chgPct), rangePct: r2(m.next.rangePct), touched: m.next.touched, zone: m.next.zone },
@@ -291,7 +297,10 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
       upDays: rows.filter((r) => r.next.close > r.rollClose).length,
       next: levelTable('next'), expiry: levelTable('expiry'),
       touches: touchTable,
+      levelTrades: level.tables,
     },
+    // Every prediction-filtered trade per exit option, newest first (served only when asked for: ?trades=1).
+    levelTradeList: level.lists,
     // Every walk-forward prediction, newest first (served only when asked for: ?rows=1).
     rows: rows.slice().reverse().map((r) => {
       const t = (x) => LEVELS.filter((k) => x.touched[k]).map((k) => k[0]).join('');
@@ -322,7 +331,7 @@ export function buildNextDay(db, { now = Date.now(), cfg = SIMILARITY } = {}) {
 }
 
 // ---- cache + background worker (the 3-year walk-forward takes a while; never block requests) ----
-const CACHE_KEY = 'next_day_cache_v2';
+const CACHE_KEY = 'next_day_cache_v3';
 const state = { key: null, value: null, running: false, error: null };
 
 const cacheKeyFor = (db, now) => {
