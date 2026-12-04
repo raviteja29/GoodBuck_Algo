@@ -8,7 +8,7 @@
 // same position after it (±1 day) is scored against the rolling day. Combined = week × day.
 // The top 3 non-overlapping matches vote on what the NEXT trading session does.
 //
-// Outcomes use the NSE session (09:15 → 15:30 close). Levels = the week's High / Mid / Low
+// Outcomes use the NSE session: direction = 09:15 open → 15:30 close. Levels = the week's High / Mid / Low
 // over all GIFT hours (each match uses its own week's levels).
 // Backtest windows: next day (09:15–15:30) and until expiry (to the expiry's 15:30 close).
 // Cross Pullback first touches made 09:15–15:00 are traded to the stop or the 15:30 close.
@@ -82,7 +82,9 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
     if (!p || !n) return null;
     const prev = p.close;
     return {
-      day: days[i + 1].day, chg: n.close - prev, chgPct: ((n.close - prev) / prev) * 100,
+      // Direction = 09:15 open → 15:30 close (the overnight move before 09:15 is not tradable).
+      day: days[i + 1].day, open: n.open, chg: n.close - n.open, chgPct: ((n.close - n.open) / n.open) * 100, prevChg: n.close - prev,
+      upMove: n.high - n.open, downMove: n.open - n.low,
       rangePct: ((n.high - n.low) / prev) * 100, upPct: ((n.high - prev) / prev) * 100, downPct: ((prev - n.low) / prev) * 100,
       touched: Object.fromEntries(LEVELS.map((k) => [k, Math.min(n.low, prev) <= L[k] && Math.max(n.high, prev) >= L[k]])),
       close: n.close, zone: zoneOf(n.close, L),
@@ -102,7 +104,7 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
       for (const k of LEVELS) if (Math.min(b.low, prevClose) <= L[k] && Math.max(b.high, prevClose) >= L[k]) touched[k] = true;
       prevClose = b.close; close = b.close;
     }
-    return close == null ? null : { touched, close, zone: zoneOf(close, L) };
+    return close == null ? null : { open: bars[barIndex.get(from) ?? bars.findIndex((b) => b.ts >= from)].open, touched, close, zone: zoneOf(close, L) };
   }
 
   const stretches = new Map();
@@ -201,8 +203,8 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
       const cnt = (f) => list.filter(f).length;
       return {
         label, dir, n: list.length,
-        dirRight: dir ? cnt((r) => sideOk(dir, o(r).close, r.rollClose)) : null,
-        up: cnt((r) => o(r).close > r.rollClose),
+        dirRight: dir ? cnt((r) => sideOk(dir, o(r).close, o(r).open)) : null,
+        up: cnt((r) => o(r).close > o(r).open),
         highTouch: cnt((r) => o(r).touched.High), highBreak: cnt((r) => o(r).close > r.w.levels.High),
         midSide: cnt((r) => sideOk(dir || 'up', o(r).close, r.w.levels.Mid)),
         lowTouch: cnt((r) => o(r).touched.Low), lowBreak: cnt((r) => o(r).close < r.w.levels.Low),
@@ -295,8 +297,8 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
     backtest: {
       predictions: rows.length,
       firstDay: rows[0]?.day ?? null, lastDay: rows.at(-1)?.day ?? null,
-      dirRight: rows.filter((r) => sideOk(r.p.dir, r.next.close, r.rollClose)).length,
-      upDays: rows.filter((r) => r.next.close > r.rollClose).length,
+      dirRight: rows.filter((r) => sideOk(r.p.dir, r.next.close, r.next.open)).length,
+      upDays: rows.filter((r) => r.next.close > r.next.open).length,
       next: levelTable('next'), expiry: levelTable('expiry'),
       touches: touchTable,
       levelTrades: level.tables,
@@ -310,9 +312,10 @@ export function computeNextDay({ bars, setups = [], now = Date.now(), cfg = SIMI
         day: r.day, rolling: r.from, week: [r.w.from, r.w.expiry], pos: r.k,
         levels: [r2(r.w.levels.High), r2(r.w.levels.Mid), r2(r.w.levels.Low)],
         dir: r.p.dir, agree: r.p.agree, of: r.p.of, predTouch: t({ touched: Object.fromEntries(LEVELS.map((k) => [k, r.p.touch[k] >= 2])) }), predZone: r.p.zone,
-        rollClose: r2(r.rollClose), chg: r2(r.next.chg), range: r2((r.next.rangePct / 100) * r.rollClose), touched: t(r.next), zone: r.next.zone,
-        right: sideOk(r.p.dir, r.next.close, r.rollClose),
-        expiry: r.exp ? { day: r.w.nextExpiry, chg: r2(r.exp.close - r.rollClose), touched: t(r.exp), zone: r.exp.zone, right: sideOk(r.p.dir, r.exp.close, r.rollClose) } : null,
+        rollClose: r2(r.rollClose), open: r2(r.next.open), chg: r2(r.next.chg), prevChg: r2(r.next.prevChg),
+        best: r2(r.p.dir === 'up' ? r.next.upMove : r.next.downMove), range: r2((r.next.rangePct / 100) * r.rollClose), touched: t(r.next), zone: r.next.zone,
+        right: sideOk(r.p.dir, r.next.close, r.next.open),
+        expiry: r.exp ? { day: r.w.nextExpiry, chg: r2(r.exp.close - r.exp.open), touched: t(r.exp), zone: r.exp.zone, right: sideOk(r.p.dir, r.exp.close, r.exp.open) } : null,
         matches: r.p.top.map((m) => ({ week: [days[m.j].day, days[m.e].day], wScore: m.wScore, day: days[m.c].day, pos: m.o, dScore: m.dScore, combined: Math.round(m.combined), next: m.next.day, chgPct: r2(m.next.chgPct) })),
       };
     }),
@@ -333,7 +336,7 @@ export function buildNextDay(db, { now = Date.now(), cfg = SIMILARITY } = {}) {
 }
 
 // ---- cache + background worker (the 3-year walk-forward takes a while; never block requests) ----
-const CACHE_KEY = 'next_day_cache_v4';
+const CACHE_KEY = 'next_day_cache_v5';
 const state = { key: null, value: null, running: false, error: null };
 
 const cacheKeyFor = (db, now) => {

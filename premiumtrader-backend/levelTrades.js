@@ -1,8 +1,9 @@
 // Prediction + HMA trend trades with week-level exits. Analysis only — never places trades.
 //
 // SHORT (LONG is the mirror image):
-//  - Setup: HMA 50 crosses below HMA 130 (at a candle close). Each cross starts a new setup
-//    and cancels the previous one's marked level; it never closes an open trade.
+//  - Setup: HMA 50 crosses below HMA 130 (confirmed at a candle close; a touch on that cross
+//    candle counts). Each cross starts a new setup and cancels the previous one's marked
+//    level; it never closes an open trade.
 //  - Touch: the first touch of the LIVE HMA 50 while it slopes down (its last close below
 //    the close before), at any hour. The touch price becomes the setup's level and its SL is
 //    fixed then: the highest high since HMA 50 last turned up (> 200 points away = no setup).
@@ -105,7 +106,14 @@ export function simulateLevelTrades({ bars, fast, slow, days, exit, filter = 'pr
     // 1. Open trades (session candles only).
     if (sess) for (const side of ['short', 'long']) if (pos[side] && manage(pos[side], b, i)) { pos[side] = null; closedNow[side] = true; }
 
-    // 2. The live setup: first touch (any hour) marks the level and fixes the SL.
+    // 2. A cross confirmed at this candle's close starts a new setup; a touch on the cross
+    //    candle itself counts (e.g. HMA 50 crosses on the 09:15 candle that touched it).
+    if ([fast[i], fast[i - 1], slow[i], slow[i - 1]].every(Number.isFinite)) {
+      if (fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]) setup = { side: 'short', level: null, sl: null, entries: 0, dead: false };
+      else if (fast[i - 1] <= slow[i - 1] && fast[i] > slow[i]) setup = { side: 'long', level: null, sl: null, entries: 0, dead: false };
+    }
+
+    // 3. The live setup: first touch (any hour) marks the level and fixes the SL.
     if (setup && !setup.dead && setup.level == null) {
       const short = setup.side === 'short';
       const sloping = short ? fast[i - 1] < fast[i - 2] : fast[i - 1] > fast[i - 2];
@@ -124,7 +132,7 @@ export function simulateLevelTrades({ bars, fast, slow, days, exit, filter = 'pr
       }
     }
 
-    // 3. Entry at the level on a session candle that trades it, while flat on that side.
+    // 4. Entry at the level on a session candle that trades it, while flat on that side.
     if (sess && setup && !setup.dead && setup.level != null) {
       const { side } = setup, short = side === 'short';
       const day = istDate(b.ts), d = days.get(day);
@@ -152,17 +160,13 @@ export function simulateLevelTrades({ bars, fast, slow, days, exit, filter = 'pr
       }
     }
 
-    // 4. A session candle through the SL ends the setup (no more re-entries).
+    // 5. A session candle through the SL ends the setup (no more re-entries).
     if (sess && setup && !setup.dead && setup.level != null && (setup.side === 'short' ? b.high >= setup.sl : b.low <= setup.sl)) setup.dead = true;
 
-    // 5. Candle close: HMA 50 turns and crosses (they apply from the next candle).
+    // 6. Candle close: HMA 50 turns (they apply from the next candle).
     if ([fast[i], fast[i - 1], fast[i - 2]].every(Number.isFinite)) {
       if (fast[i] > fast[i - 1] && fast[i - 1] <= fast[i - 2]) turnUp = i - 1;
       if (fast[i] < fast[i - 1] && fast[i - 1] >= fast[i - 2]) turnDown = i - 1;
-    }
-    if ([fast[i], fast[i - 1], slow[i], slow[i - 1]].every(Number.isFinite)) {
-      if (fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]) setup = { side: 'short', level: null, sl: null, entries: 0, dead: false };
-      else if (fast[i - 1] <= slow[i - 1] && fast[i] > slow[i]) setup = { side: 'long', level: null, sl: null, entries: 0, dead: false };
     }
   }
   return trades;
