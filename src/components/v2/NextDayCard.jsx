@@ -52,13 +52,13 @@ const zoneShort = { 'above High': '>H', 'Mid–High': 'M–H', 'Low–Mid': 'L�
 
 function toCsv(rows) {
   const head = ['Predicted day', 'Fixed week from', 'Expiry', 'Rolling day', 'Position', 'High', 'Mid', 'Low', 'Predicted', 'Vote', 'Predicted touches', 'Predicted close',
-    'Prev 15:30 close', 'Actual pts', 'Range pts', 'Touched', 'Closed', 'Right',
+    'Prev 15:30 close', '09:15 open', 'Pts 09:15→15:30', 'Best move in predicted direction', 'Pts from prev close', 'Range pts', 'Touched', 'Closed', 'Right',
     'Expiry day', 'Pts to expiry', 'Touched till expiry', 'Expiry closed', 'Right at expiry',
     ...[1, 2, 3].flatMap((i) => [`Match ${i} week`, `Match ${i} week score`, `Match ${i} day`, `Match ${i} day score`, `Match ${i} combined`, `Match ${i} next day %`])];
   const q = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
   const lines = rows.map((r) => [
     r.day, r.week[0], r.week[1], r.rolling, `+${r.pos}`, ...r.levels, r.dir, `${r.agree}/${r.of}`, r.predTouch || 'none', r.predZone,
-    r.rollClose, r.chg, r.range, r.touched || 'none', r.zone, r.right ? 'yes' : 'no',
+    r.rollClose, r.open, r.chg, r.best, r.prevChg, r.range, r.touched || 'none', r.zone, r.right ? 'yes' : 'no',
     r.expiry?.day, r.expiry?.chg, r.expiry ? r.expiry.touched || 'none' : '', r.expiry?.zone, r.expiry ? (r.expiry.right ? 'yes' : 'no') : '',
     ...[0, 1, 2].flatMap((i) => { const m = r.matches[i]; return m ? [`${m.week[0]} → ${m.week[1]}`, m.wScore, `${m.day} (+${m.pos})`, m.dScore, m.combined, m.chgPct] : ['', '', '', '', '', '']; }),
   ].map(q).join(','));
@@ -121,7 +121,7 @@ function PredictionList({ total }) {
                 <table className="gb-table">
                   <thead>
                     <tr>
-                      <th className="gb-l">Day</th><th>Predicted</th><th>Actual</th><th className="gb-hide-sm">Range</th>
+                      <th className="gb-l">Day</th><th>Predicted</th><th>09:15→15:30</th><th>Best move</th><th className="gb-hide-sm">Range</th>
                       <th className="gb-hide-sm">Touched</th><th className="gb-hide-sm">Closed</th><th className="gb-hide-sm">Till expiry</th>
                     </tr>
                   </thead>
@@ -134,6 +134,7 @@ function PredictionList({ total }) {
                             <td className="gb-l">{fmtDay(r.day, true)} <span className="gb-muted">{isOpen ? '▾' : '▸'}</span></td>
                             <td><Dir dir={r.dir} /> <span className="gb-muted">{r.agree}/{r.of}</span></td>
                             <td className={r.chg > 0 ? 'gb-pos' : 'gb-neg'}>{signed(Math.round(r.chg))} {r.right ? '✓' : '✗'}</td>
+                            <td>{r.best == null ? '—' : `${r.dir === 'up' ? '▲' : '▼'} ${n0(r.best)}`}</td>
                             <td className="gb-hide-sm">{n0(r.range)}</td>
                             <td className="gb-hide-sm">{r.touched || '—'}</td>
                             <td className="gb-hide-sm">{zoneShort[r.zone] || r.zone}</td>
@@ -141,8 +142,8 @@ function PredictionList({ total }) {
                           </tr>
                           {isOpen && (
                             <tr className="gb-nd-detail">
-                              <td colSpan={7} className="gb-l">
-                                <div>Week {fmtDay(r.week[0])} → {fmtDay(r.week[1])} (H {n0(r.levels[0])} · M {n0(r.levels[1])} · L {n0(r.levels[2])}) + {fmtDay(r.rolling)} (+{r.pos}) · prev 15:30 close {n0(r.rollClose)}</div>
+                              <td colSpan={8} className="gb-l">
+                                <div>Week {fmtDay(r.week[0])} → {fmtDay(r.week[1])} (H {n0(r.levels[0])} · M {n0(r.levels[1])} · L {n0(r.levels[2])}) + {fmtDay(r.rolling)} (+{r.pos}) · prev 15:30 close {n0(r.rollClose)} · 09:15 open {n0(r.open)} · from prev close {signed(Math.round(r.prevChg))} pts</div>
                                 <div className="gb-muted">Predicted touches {r.predTouch || 'none'} · close {r.predZone} | Actual range {n0(r.range)} · touched {r.touched || 'none'} · closed {r.zone}{r.expiry ? ` | Expiry ${fmtDay(r.expiry.day)}: ${signed(Math.round(r.expiry.chg))} pts, touched ${r.expiry.touched || 'none'}, closed ${r.expiry.zone}` : ''}</div>
                                 {r.matches.map((m, i) => (
                                   <div key={i}>#{i + 1} {fmtDay(m.week[0], true)} → {fmtDay(m.week[1])} ({m.wScore}) · day {fmtDay(m.day)} +{m.pos} ({m.dScore}) · combined {m.combined} → {fmtDay(m.next)} <span className={m.chgPct > 0 ? 'gb-pos' : 'gb-neg'}>{signed(m.chgPct, '%')}</span></div>
@@ -434,7 +435,7 @@ export default function NextDayCard() {
               <div className="gb-nd-sub">This week so far</div>
               <div className="gb-table-wrap">
                 <table className="gb-table">
-                  <thead><tr><th>Day</th><th>Predicted</th><th>Actual</th><th className="gb-hide-sm">Touched</th><th className="gb-hide-sm">Closed</th></tr></thead>
+                  <thead><tr><th>Day</th><th>Predicted</th><th>09:15→15:30</th><th className="gb-hide-sm">Touched</th><th className="gb-hide-sm">Closed</th></tr></thead>
                   <tbody>
                     {v.thisWeek.map((r) => {
                       const right = (r.actual.chg > 0) === (r.prediction.dir === 'up');
@@ -462,10 +463,10 @@ export default function NextDayCard() {
                   <span>Direction right <b>{pct(B.dirRight, B.predictions)}</b></span>
                   <span className="gb-muted">vs always "up" {pct(B.upDays, B.predictions)} · always "down" {pct(B.predictions - B.upDays, B.predictions)}</span>
                 </div>
-                <p className="gb-muted gb-nd-note">Each prediction only used data from before its week. If a predicted row looks like "All days", the direction adds nothing there.</p>
+                <p className="gb-muted gb-nd-note">Right = the 09:15 open → 15:30 close moved the predicted way (the overnight move before 09:15 is not counted). Best move = how far price went the predicted way after 09:15. Each prediction only used data from before its week. If a predicted row looks like "All days", the direction adds nothing there.</p>
               </div>
               <PredictionList total={B.predictions} />
-              <LevelTable rows={B.next} title="Key levels · next day (09:15–15:30)" caption="The fixed week's High / Mid / Low on the predicted session. Closes = the 15:30 close." />
+              <LevelTable rows={B.next} title="Key levels · next day (09:15–15:30)" caption="The fixed week's High / Mid / Low on the predicted session. Direction = 09:15 open → 15:30 close." />
               <LevelTable rows={B.expiry} title="Key levels · until expiry" caption="From the predicted day's 09:15 to the expiry's 15:30 close (all GIFT hours in between count for touches)." />
               {B.levelTrades && <LevelTradesSection T={B.levelTrades} />}
               <div className="gb-card gb-nd-block">
