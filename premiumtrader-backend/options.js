@@ -232,7 +232,8 @@ export function optionsRouter(db, { verifyToken, nextDayRun, dbPath } = {}) {
   r.get('/next-day', (req, res) => {
     const v = nextDayResult(db, { dbPath, run: nextDayRun });
     if (req.query.rows) return res.json({ status: v.rows ? 'ok' : v.status, rows: v.rows || v.previous?.rows || [] });
-    const lite = (x) => (x && x.rows ? { ...x, rows: undefined } : x);
+    if (req.query.trades) return res.json({ status: v.levelTradeList ? 'ok' : v.status, trades: v.levelTradeList || v.previous?.levelTradeList || {} });
+    const lite = (x) => (x && (x.rows || x.levelTradeList) ? { ...x, rows: undefined, levelTradeList: undefined } : x);
     res.json(lite({ ...v, previous: lite(v.previous) }));
   });
 

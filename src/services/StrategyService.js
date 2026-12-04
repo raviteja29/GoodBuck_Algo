@@ -114,6 +114,7 @@ export const OptionsService = {
   chart: (token, minutes) => op(`/chart?token=${encodeURIComponent(token)}&minutes=${minutes}`),
   nextDay: () => op('/next-day'),
   nextDayRows: () => op('/next-day?rows=1'),
+  nextDayTrades: () => op('/next-day?trades=1'),
   similar: (from, to) => op(`/similar${from && to ? `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` : ''}`),
   health: async () => {
     const res = await fetch('/api/health');

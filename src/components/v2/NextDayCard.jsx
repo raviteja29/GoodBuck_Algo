@@ -168,6 +168,169 @@ function PredictionList({ total }) {
 }
 
 /** "Predict next day": similar week (fixed expiry week) × rolling similar day → the next session, with its walk-forward backtest. */
+const rupees = (v) => (v == null ? '—' : `${v < 0 ? '−' : ''}₹${Math.abs(v).toLocaleString('en-IN')}`);
+const ptsCls = (v) => (v > 0 ? 'gb-pos' : v < 0 ? 'gb-neg' : '');
+const fmtAt = (ms) => {
+  if (!ms) return '—';
+  const d = new Date(ms + 330 * 60000);
+  return `${fmtDay(d.toISOString().slice(0, 10))} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+};
+const monthName = (m) => (m ? `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}` : '—');
+
+function StatsTable({ rows, first = 'Trades' }) {
+  return (
+    <div className="gb-table-wrap">
+      <table className="gb-table">
+        <thead>
+          <tr>
+            <th className="gb-l">{first}</th><th>Trades</th><th>Win %</th><th>SL hit</th><th>Target hit</th>
+            <th>Avg risk</th><th>Avg pts</th><th>Avg R</th><th>Total pts</th><th>Total ₹</th>
+            <th>Max drawdown</th><th className="gb-hide-sm">Worst trade · gaps past SL</th><th className="gb-hide-sm">Losing streak</th><th className="gb-hide-sm">Worst month</th><th className="gb-hide-sm">Days held · carried</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((g) => (
+            <tr key={g.label} className={/all\)|Both|any/.test(g.label) ? 'gb-nd-base' : ''}>
+              <td className="gb-l">{g.label}</td>
+              <td>{g.n}</td>
+              {g.n ? (
+                <>
+                  <td>{pct(g.wins, g.n)}</td>
+                  <td>{pct(g.sl, g.n)}</td>
+                  <td>{pct(g.target, g.n)}</td>
+                  <td>{n0(g.avgRisk)} <span className="gb-muted">(max {n0(g.maxRisk)})</span></td>
+                  <td className={ptsCls(g.avgPts)}>{signed(Math.round(g.avgPts))}</td>
+                  <td className={ptsCls(g.avgR)}>{signed(g.avgR)}</td>
+                  <td className={ptsCls(g.totalPts)}>{signed(Math.round(g.totalPts))}</td>
+                  <td className={ptsCls(g.totalRs)}>{rupees(g.totalRs)}</td>
+                  <td className="gb-neg">−{n0(g.maxDdPts)} pts · {rupees(-g.maxDdRs)}</td>
+                  <td className="gb-hide-sm"><span className={ptsCls(g.worstPts)}>{signed(Math.round(g.worstPts))}</span> · {g.gapLosses}</td>
+                  <td className="gb-hide-sm">{g.worstStreak}</td>
+                  <td className="gb-hide-sm">{g.worstMonth ? `${monthName(g.worstMonth.month)} ${signed(Math.round(g.worstMonth.pts))}` : '—'}</td>
+                  <td className="gb-hide-sm">{g.avgDays} · {pct(g.carried, g.n)}</td>
+                </>
+              ) : <td colSpan={13} className="gb-muted">No trades</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function tradesCsv(list) {
+  const head = ['Day', 'Side', 'Vote', 'Entry time', 'Entry', 'SL', 'Risk pts', 'Entry zone', 'High', 'Mid', 'Low', 'Exit time', 'Exit', 'Exit reason', 'Pts', 'R', 'Lot', '₹', 'Carried'];
+  const q = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const at = (ms) => { const d = new Date(ms + 330 * 60000); return d.toISOString().slice(0, 16).replace('T', ' '); };
+  return [head.map(q).join(','), ...list.map((t) => [
+    t.day, t.side, `${t.agree}/${t.of}`, at(t.entryAt), t.entry, t.sl, t.risk, t.zone, ...t.levels, at(t.exitAt), t.exit, t.reason,
+    t.pts, Math.round((t.pts / t.risk) * 100) / 100, t.lot, t.rs, t.carried ? 'yes' : 'no',
+  ].map(q).join(','))].join('\n');
+}
+
+/** Prediction + HMA 50/130 trend trades: compare exits, by entry zone, and the trades. */
+function LevelTradesSection({ T }) {
+  const [exitKey, setExitKey] = useState('mid');
+  const [lists, setLists] = useState(null);
+  const [error, setError] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [side, setSide] = useState('all');
+  const [shown, setShown] = useState(50);
+  const S = T.strategies.find((s) => s.key === exitKey) || T.strategies[0];
+
+  useEffect(() => {
+    if (!open || lists) return;
+    OptionsService.nextDayTrades().then((d) => setLists(d.trades || {})).catch((e) => setError(e.message));
+  }, [open, lists]);
+
+  const list = ((lists && lists[S.key]) || []).filter((t) => side === 'all' || t.side === side);
+  const save = () => {
+    const url = URL.createObjectURL(new Blob([tradesCsv(list)], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = `trend-trades-${S.key}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const lots = T.lots.map(([d, l]) => `${l} from ${fmtDay(d, true)}`).join(' · ');
+  const compare = T.strategies.map((s) => ({ ...s.groups.find((g) => g.label === 'Both sides'), label: s.label }));
+
+  return (
+    <div className="gb-card gb-nd-block">
+      <div className="gb-nd-sub">Prediction + HMA trend trades · exits at the week levels</div>
+      <p className="gb-muted gb-nd-note">
+        Short when the prediction says Down, HMA 50 has crossed below HMA 130 and slopes down, and price touches HMA 50 (09:15–15:30). Long is the mirror.
+        SL = highest high (short) / lowest low (long) since HMA 50 last turned. Skipped if the SL is more than {T.maxRisk} pts away. One trade at a time.
+        Exits are checked only on 09:15–15:30 candles; otherwise the trade carries to the next day, until expiry at most. A gap past the SL overnight exits at the 09:15 open, so a loss can be bigger than the risk ("gaps past SL"). Levels = the fixed week&apos;s High / Mid / Low.
+        R = points ÷ risk. ₹ = points × lot (futures-equivalent, before costs; lot {lots}).
+      </p>
+
+      <div className="gb-nd-sub">All exits compared · both sides</div>
+      <StatsTable rows={compare} first="Exit" />
+
+      <div className="gb-nd-filters">
+        <label>Exit <select className="gb-opt-select" value={S.key} onChange={(e) => { setExitKey(e.target.value); setShown(50); }}>
+          {T.strategies.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+        </select></label>
+      </div>
+      <div className="gb-nd-sub">{S.label} · by prediction vote</div>
+      <StatsTable rows={S.groups} />
+      <div className="gb-nd-sub">{S.label} · without the prediction filter (same days)</div>
+      <p className="gb-muted gb-nd-note">The same trend trades taken whatever the prediction said. If these rows match the ones above, the prediction adds nothing.</p>
+      <StatsTable rows={S.baseline} />
+      <div className="gb-nd-sub">{S.label} · by where the entry was against the week levels</div>
+      <StatsTable rows={S.zones} first="Entry" />
+
+      <button type="button" className="gb-nd-toggle" aria-expanded={open} onClick={() => setOpen((x) => !x)}>
+        <span aria-hidden="true">{open ? '▾' : '▸'}</span> Trades · {S.label}
+      </button>
+      {open && (
+        <>
+          {error && <p className="gb-nd-note" role="alert">{error}</p>}
+          {!lists && !error && <p className="gb-muted gb-nd-note">Loading trades…</p>}
+          {lists && (
+            <>
+              <div className="gb-nd-filters">
+                <label>Side <select className="gb-opt-select" value={side} onChange={(e) => { setSide(e.target.value); setShown(50); }}>
+                  <option value="all">Both</option><option value="short">Short</option><option value="long">Long</option>
+                </select></label>
+                <span className="gb-muted">{list.length} trades</span>
+                <button type="button" className="gb-btn gb-btn-secondary gb-cc-small" onClick={save} disabled={!list.length}>Download CSV</button>
+              </div>
+              <div className="gb-table-wrap">
+                <table className="gb-table">
+                  <thead>
+                    <tr>
+                      <th className="gb-l">Entry</th><th>Side</th><th>Vote</th><th>Price</th><th>SL · risk</th><th className="gb-hide-sm">Zone</th>
+                      <th>Exit</th><th>Reason</th><th>Pts</th><th>₹</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.slice(0, shown).map((t) => (
+                      <tr key={`${t.entryAt}-${t.side}`}>
+                        <td className="gb-l">{fmtAt(t.entryAt)}</td>
+                        <td className={t.side === 'short' ? 'gb-neg' : 'gb-pos'}>{t.side === 'short' ? 'Short' : 'Long'}</td>
+                        <td>{t.agree}/{t.of}</td>
+                        <td>{n0(t.entry)}</td>
+                        <td>{n0(t.sl)} · {n0(t.risk)}</td>
+                        <td className="gb-hide-sm">{t.zone}</td>
+                        <td>{fmtAt(t.exitAt)}</td>
+                        <td>{t.reason}</td>
+                        <td className={ptsCls(t.pts)}>{signed(Math.round(t.pts))}</td>
+                        <td className={ptsCls(t.rs)}>{rupees(t.rs)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {list.length > shown && <button type="button" className="gb-btn gb-btn-secondary gb-cc-small gb-nd-more" onClick={() => setShown((x) => x + 100)}>Show more</button>}
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function NextDayCard() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -301,6 +464,7 @@ export default function NextDayCard() {
               <PredictionList total={B.predictions} />
               <LevelTable rows={B.next} title="Key levels · next day (09:15–15:30)" caption="The fixed week's High / Mid / Low on the predicted session. Closes = the 15:30 close." />
               <LevelTable rows={B.expiry} title="Key levels · until expiry" caption="From the predicted day's 09:15 to the expiry's 15:30 close (all GIFT hours in between count for touches)." />
+              {B.levelTrades && <LevelTradesSection T={B.levelTrades} />}
               <div className="gb-card gb-nd-block">
                 <div className="gb-nd-sub">Cross Pullback first touch of HMA 50 · 09:15–15:00</div>
                 <p className="gb-muted gb-nd-note">Entry at the touch, exit at the stop or the 15:30 close. "Agrees" = short on a predicted Down day, long on a predicted Up day. Only days with a prediction.</p>
