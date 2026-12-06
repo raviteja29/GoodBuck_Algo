@@ -621,3 +621,56 @@ test('weekly-fib: long L-turn targets Mid; long L-M without L sweep is skipped; 
     'GIFTNIFTY · 15m · HMA 50/130 cross · weekly fib · min SL 80 · expiry'
   );
 });
+
+// ---------- Long + short together, reverse on next touch, max stop, expiry-day levels ----------
+const BULL_AFTER_SHORT = [
+  ...SHORT.slice(0, 8),             // 7 short open at 102, stop 130, target 46
+  [99, 101, 90, 95, 99, 100],       // 8 nothing
+  [95, 100, 92, 99, 101, 100.5],    // 9 fast (rising) crosses above slow -> long setup (stop = lowest low since the bear cross: 90)
+  [99, 102, 94, 97, 102, 101],      // 10 trades 101 -> long touch
+];
+
+test('positions "both": an opposite entry opens alongside the open trade instead of reversing it', () => {
+  const r = run(BULL_AFTER_SHORT, cfg({ positions: 'both' }));
+  assert.deepEqual(r.trades.map(brief).sort(), [
+    ['long-first', 101, 97, 'end of test'],
+    ['short-first', 102, 97, 'end of test'],
+  ]);
+  assert.equal(describeConfig(cfg({ positions: 'both' })), 'GIFTNIFTY · 15m · HMA 50/130 cross · 2R · long + short together · overnight');
+});
+
+test('reverse on next touch: no reversal while the short is open; after its stop, long at the earlier touch level', () => {
+  const rows = [
+    ...BULL_AFTER_SHORT,              // 10 long touch at 101 while the short is open -> level marked, no trade
+    [101, 131, 100, 125, 103, 102],   // 11 breaches 130 -> short stopped
+    [120, 121, 100, 105, 104, 102],   // 12 back to 101 -> LONG at 101 (stop 90)
+  ];
+  const r = run(rows, cfg({ exits: { targetR: 2, afterStop: 'reverse-touch' } }));
+  assert.deepEqual(r.trades.map(brief), [
+    ['short-first', 102, 130, 'stop'],
+    ['long-first', 101, 105, 'end of test'],
+  ]);
+  assert.equal(r.trades[1].stop, 90);
+  assert.equal(r.trades[1].spread, 'Bull put spread');
+  assert.equal(r.trades[1].shortStrike, 100);
+  // Default exit mode reverses at the touch instead.
+  assert.deepEqual(run(rows).trades.map(brief)[0], ['short-first', 102, 101, 'reversal']);
+});
+
+test('max stop: entries with the stop further than maxStop are skipped', () => {
+  assert.equal(run(SHORT, cfg({ risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 20 } })).trades.length, 0); // risk 28
+  assert.equal(run(SHORT, cfg({ risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 30 } })).trades.length, 2);
+});
+
+test('weekly-fib on expiry day uses the last completed week, not the week ending that day', () => {
+  // 12 Mar high 25600 would make the week ending 17 Mar H=25600 / M≈25295 (short at 25100 skipped).
+  const r = runWeekly([
+    ['2026-03-12T10:00:00', 25000, 25600, 24990, 25100, 25000, 25000],
+    ['2026-03-17T09:15:00', 25150, 25250, 25100, 25120, 25140, 25120], // bull cross; stretch high 25250
+    ['2026-03-17T09:30:00', 25120, 25130, 25050, 25060, 25100, 25120], // bear cross, SL 25250
+    ['2026-03-17T09:45:00', 25060, 25110, 25040, 25050, 25090, 25120], // touches 25100
+  ]);
+  assert.equal(r.trades.length, 1);
+  assert.equal(r.trades[0].entryPrice, 25100);
+  assert.equal(r.trades[0].target, 25000); // week 4–10 Mar: H 25200, M 25000; SL 25250 >= H -> Mid
+});

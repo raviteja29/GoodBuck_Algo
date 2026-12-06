@@ -389,13 +389,28 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
                   ? 'Hold; exit only if price passes the high of the first red candle after the breach (low of the first green candle for longs). Otherwise run to target. The setup ends at the breach.'
                   : config.exits.afterStop === 'flip'
                     ? 'Exit at the stop and immediately flip once into the breakout direction with stop at the original entry and target = targetR × risk.'
-                    : 'Exit at the stop; the setup ends.'}
+                    : config.exits.afterStop === 'reverse-touch'
+                      ? 'Exit at the stop. No reversal while a trade is open; after the stop, take the opposite trade when HMA 50 has crossed HMA 130 and price touches HMA 50 (a touch made before the stop counts as the level).'
+                      : 'Exit at the stop; the setup ends.'}
                 error={errors['exits.afterStop']}
               >
                 <div role="radiogroup" aria-label="When the stop is hit" className="gb-segmented">
-                  {(meta.stopModes || ['exit', 'red-candle', 'flip']).map((m) => (
+                  {(meta.stopModes || ['exit', 'red-candle', 'flip', 'reverse-touch']).map((m) => (
                     <button key={m} type="button" role="radio" aria-checked={(config.exits.afterStop || 'exit') === m} onClick={() => update('exits.afterStop', m)}>
-                      {m === 'exit' ? 'Exit at stop' : m === 'red-candle' ? 'Red-candle confirm' : 'Flip on stop'}
+                      {{ exit: 'Exit at stop', 'red-candle': 'Red-candle confirm', flip: 'Flip on stop', 'reverse-touch': 'Reverse on next touch' }[m] || m}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row
+                label="Positions"
+                hint={config.positions === 'both' ? 'One short and one long can be open together, each with its own stop and target.' : 'One trade at a time; an opposite entry closes it and reverses.'}
+                error={errors.positions}
+              >
+                <div role="radiogroup" aria-label="Positions" className="gb-segmented">
+                  {(meta.positionModes || ['single', 'both']).map((m) => (
+                    <button key={m} type="button" role="radio" aria-checked={(config.positions || 'single') === m} onClick={() => update('positions', m)}>
+                      {m === 'both' ? 'Long + short together' : 'One at a time'}
                     </button>
                   ))}
                 </div>
@@ -509,6 +524,14 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
                 <Row label="Min stop distance" hint="Skip entries whose SL is tighter than this (0 = no filter)" error={errors['risk.minStop']} htmlFor="sb-minstop">
                   <span className="gb-trend-line">
                     <input id="sb-minstop" type="number" min="0" max="2000" step="10" value={config.risk.minStop ?? 0} onChange={(e) => update('risk.minStop', e.target.value === '' ? '' : Number(e.target.value))} />
+                    <span className="gb-row-value">pts</span>
+                  </span>
+                </Row>
+              )}
+              {!isLevel && (
+                <Row label="Max stop distance" hint="Skip entries whose SL is further than this (0 = no limit)" error={errors['risk.maxStop']} htmlFor="sb-maxstop">
+                  <span className="gb-trend-line">
+                    <input id="sb-maxstop" type="number" min="0" max="5000" step="10" value={config.risk.maxStop ?? 0} onChange={(e) => update('risk.maxStop', e.target.value === '' ? '' : Number(e.target.value))} />
                     <span className="gb-row-value">pts</span>
                   </span>
                 </Row>
