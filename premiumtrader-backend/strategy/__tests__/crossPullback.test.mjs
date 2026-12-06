@@ -437,3 +437,187 @@ test('tracking mode keeps a setup whose stop was passed before the first touch (
   assert.deepEqual([tracked.side, tracked.touch, tracked.stop], ['short', 104, 130]);
   assert.equal(runCrossPullback(opts).setups.at(-1).touchTs, null);
 });
+
+test('armed short (25500 / SL 25700) is cancelled once long is signaled (25100 / SL 24900), but stays live across an untouched bull cross', () => {
+  const T = (t) => Date.parse(`${t}+05:30`);
+  // Non-trading hours: bear cross + first touch at 25500, SL 25700.
+  const base = [
+    ['2026-11-19T21:00:00', 25600, 25700, 25550, 25620, 25610, 25520], // 0 stretch high 25700
+    ['2026-11-19T21:15:00', 25620, 25630, 25450, 25480, 25560, 25530], // 1 fast turns down
+    ['2026-11-19T21:30:00', 25480, 25490, 25400, 25420, 25500, 25525], // 2 bear cross -> short setup, SL 25700
+    ['2026-11-19T21:45:00', 25420, 25510, 25410, 25430, 25490, 25525], // 3 touches live fast (25500) off-hours -> short armed at 25500
+    ['2026-11-20T09:15:00', 25300, 25310, 24900, 25000, 25050, 25080], // 4 session opens at 25300, drops to 25000 (swing low 24900)
+    ['2026-11-20T09:30:00', 25000, 25060, 24990, 25050, 25100, 25090], // 5 fast turns up (25100 > 25050) & bull cross -> long setup, SL 24900
+  ];
+
+  // Case A: 25100 IS touched (long signaled) -> enters long 25100 (SL 24900); later reaching 25500 does NOT trigger short.
+  const caseA = [
+    ...base,
+    ['2026-11-20T09:45:00', 25120, 25150, 25090, 25140, 25120, 25095], // 6 touches 25100 -> LONG at 25100, short 25500 cancelled
+    ['2026-11-20T10:00:00', 25140, 25505, 25130, 25495, 25160, 25100], // 7 hits 25500 target (25100 + 2*200) -> no short trade
+  ];
+  const resA = runCrossPullback({
+    candles: caseA.map(([t, o, h, l, c]) => ({ time: T(t), open: o, high: h, low: l, close: c })),
+    from: '2026-11-01',
+    to: '2026-11-30',
+    config: cfg({ holding: 'intraday' }),
+    series: { fast: caseA.map((b) => b[5]), slow: caseA.map((b) => b[6]) },
+  });
+  assert.deepEqual(resA.trades.map(brief), [['long-first', 25100, 25500, 'target']]);
+  assert.equal(resA.trades[0].stop, 24900);
+
+  // Case B: bull cross happens, but fast never gets a long touch (price rallies straight to 25500) -> short 25500 stays live and fills!
+  const caseB = [
+    ...base,
+    ['2026-11-20T09:45:00', 25150, 25510, 25140, 25480, 25120, 25095], // 6 low 25140 > 25100 (no long touch), hits 25500 -> SHORT at 25500
+  ];
+  const resB = runCrossPullback({
+    candles: caseB.map(([t, o, h, l, c]) => ({ time: T(t), open: o, high: h, low: l, close: c })),
+    from: '2026-11-01',
+    to: '2026-11-30',
+    config: cfg({ holding: 'intraday' }),
+    series: { fast: caseB.map((b) => b[5]), slow: caseB.map((b) => b[6]) },
+  });
+  assert.deepEqual(resB.trades.map(brief), [['short-first', 25500, 25480, 'end of test']]);
+  assert.equal(resB.trades[0].stop, 25700);
+});
+
+// ---------- Flip on stop ----------
+const FLIP = { exits: { targetR: 2, afterStop: 'flip' } };
+
+test('flip on stop: short hits SL and flips long once with stop at original entry and 2R target', () => {
+  const rows = [
+    ...upToReentry,                  // bar 7 shorts 102 -> bar 8 target 46; bar 10 re-entry short 102 (stop 130)
+    [105, 131, 105, 125, 94, 104],   // 11 breaches 130 (low stays above 102) -> exits short at 130, flips LONG at 130 (stop 102, target 186)
+    [125, 190, 124, 188, 95, 104],   // 12 hits flip target 186
+    [188, 190, 100, 105, 95, 104],   // 13 returns to 102 -> old setup is dead, no re-entry
+  ];
+  const r = run(rows, cfg(FLIP));
+  assert.deepEqual(r.trades.map(brief), [
+    ['short-first', 102, 46, 'target'],
+    ['short-reentry', 102, 130, 'stop'],
+    ['long-flip', 130, 186, 'target'],
+  ]);
+  assert.equal(r.trades[2].stop, 102);
+  assert.equal(r.trades[2].target, 186);
+  assert.equal(r.trades[2].points, 56);
+});
+
+test('flip on stop: if the flip trade hits its stop (original entry), it exits without flipping again', () => {
+  const rows = [
+    ...upToReentry,                  // bar 10 short re-entry at 102 (stop 130)
+    [100, 131, 105, 128, 94, 104],   // 11 hits 130 -> flips LONG at 130 (stop 102, target 186)
+    [128, 132, 100, 105, 94, 104],   // 12 drops back to 102 -> flip stops at 102, no second flip
+  ];
+  const r = run(rows, cfg(FLIP));
+  assert.deepEqual(r.trades.map(brief), [
+    ['short-first', 102, 46, 'target'],
+    ['short-reentry', 102, 130, 'stop'],
+    ['long-flip', 130, 102, 'stop'],
+  ]);
+  assert.equal(r.trades[2].points, -28);
+});
+
+test('flip on stop: gap past stop flips at the gap open and computes target from gap risk', () => {
+  const rows = [
+    ...SHORT.slice(0, 8),            // bar 7 shorts 102 (stop 130)
+    [140, 145, 135, 142, 95, 104],   // 8 gaps open at 140 -> exits short at 140, flips LONG at 140 (stop 102, risk 38, target 216)
+    [142, 220, 140, 218, 96, 104],   // 9 hits target 216
+  ];
+  const r = run(rows, cfg(FLIP));
+  assert.deepEqual(r.trades.map(brief), [
+    ['short-first', 102, 140, 'stop'],
+    ['long-flip', 140, 216, 'target'],
+  ]);
+  assert.equal(r.trades[1].stop, 102);
+  assert.equal(r.trades[1].target, 216);
+  assert.equal(describeConfig(cfg(FLIP)), 'GIFTNIFTY · 15m · HMA 50/130 cross · 2R · flip on stop · overnight');
+});
+
+// ---------- Weekly Fib + Expiry carry + minStop ----------
+// Expiries in March 2026: 2026-03-02 (holiday shift), 2026-03-10, 2026-03-17.
+// Base week 2026-03-04..2026-03-10 sets H=25200, L=24800 -> M=25000, long 1.68 Fib = 25472.
+function weeklySeedBars() {
+  const T = (t) => Date.parse(`${t}+05:30`);
+  return [
+    ['2026-02-25T10:00:00', 25000, 25050, 24950, 25000, 25000, 25000],
+    ['2026-03-04T10:00:00', 25000, 25200, 24900, 25100, 25000, 25000], // H=25200
+    ['2026-03-09T10:00:00', 25100, 25120, 24800, 24900, 25000, 25000], // L=24800
+    ['2026-03-10T10:00:00', 24900, 25050, 24850, 25000, 25000, 25000],
+  ];
+}
+
+function runWeekly(extraBars, over = {}) {
+  const T = (t) => Date.parse(`${t}+05:30`);
+  const rows = [...weeklySeedBars(), ...extraBars];
+  return runCrossPullback({
+    candles: rows.map(([t, o, h, l, c]) => ({ time: T(t), open: o, high: h, low: l, close: c })),
+    from: '2026-03-11',
+    to: '2026-03-18',
+    config: cfg({ holding: 'expiry', reentry: false, exits: { targetR: 2, targetMode: 'weekly-fib', afterStop: 'exit' }, ...over }),
+    series: { fast: rows.map((r) => r[5]), slow: rows.map((r) => r[6]) },
+  });
+}
+
+test('weekly-fib: short H-turn targets Mid; short M-H (<H) targets Low; short <Mid or >High ignored', () => {
+  // Short in Mid-High with SL >= 25200 -> target Mid (25000).
+  const hTurn = runWeekly([
+    ['2026-03-11T09:15:00', 25150, 25250, 25100, 25120, 25140, 25120], // stretch high 25250 (>=H)
+    ['2026-03-11T09:30:00', 25120, 25130, 25050, 25060, 25100, 25120], // bear cross, fast falling
+    ['2026-03-11T09:45:00', 25060, 25110, 25040, 25050, 25090, 25120], // touches 25100 -> target 25000
+    ['2026-03-11T10:00:00', 25050, 25060, 24990, 25010, 25080, 25120], // hits Mid 25000
+  ]);
+  assert.deepEqual(hTurn.trades.map(brief), [['short-first', 25100, 25000, 'target']]);
+
+  // Short in Mid-High with SL < 25200 -> target Low (24800), carries to expiry if neither SL nor target hit.
+  const midHigh = runWeekly([
+    ['2026-03-11T09:15:00', 25120, 25180, 25080, 25110, 25130, 25110], // stretch high 25180 (<H)
+    ['2026-03-11T09:30:00', 25110, 25120, 25040, 25060, 25100, 25115], // bear cross
+    ['2026-03-11T09:45:00', 25060, 25110, 25040, 25050, 25090, 25115], // touches 25100 -> target 24800
+    ['2026-03-17T15:15:00', 24950, 24970, 24930, 24940, 24960, 25050], // expiry 15:30 close at 24940
+  ]);
+  assert.deepEqual(midHigh.trades.map(brief), [['short-first', 25100, 24940, 'expiry exit']]);
+  assert.equal(midHigh.trades[0].target, 24800);
+
+  // Short < Mid (24950) is skipped.
+  const lowMid = runWeekly([
+    ['2026-03-11T09:15:00', 24960, 24980, 24920, 24940, 24970, 24960],
+    ['2026-03-11T09:30:00', 24940, 24955, 24900, 24910, 24950, 24965],
+    ['2026-03-11T09:45:00', 24910, 24960, 24900, 24920, 24940, 24965],
+  ]);
+  assert.equal(lowMid.trades.length, 0);
+});
+
+test('weekly-fib: long L-turn targets Mid; long L-M without L sweep is skipped; long M-H targets 1.68 Fib; minStop enforced', () => {
+  // Long in Low-Mid with SL <= 24800 -> target Mid (25000).
+  const lTurn = runWeekly([
+    ['2026-03-11T09:15:00', 24850, 24910, 24780, 24890, 24860, 24880], // stretch low 24780 (<=L)
+    ['2026-03-11T09:30:00', 24890, 24920, 24880, 24910, 24900, 24885], // bull cross, fast rising
+    ['2026-03-11T09:45:00', 24910, 24960, 24895, 24950, 24910, 24890], // touches 24900 -> target 25000
+    ['2026-03-11T10:00:00', 24950, 25010, 24940, 25005, 24920, 24895], // hits Mid 25000
+  ]);
+  assert.deepEqual(lTurn.trades.map(brief), [['long-first', 24900, 25000, 'target']]);
+
+  // Long in Low-Mid with SL > 24800 (24820) -> skipped.
+  const noSweep = runWeekly([
+    ['2026-03-11T09:15:00', 24850, 24910, 24820, 24890, 24860, 24880], // low 24820 (>L)
+    ['2026-03-11T09:30:00', 24890, 24920, 24880, 24910, 24900, 24885],
+    ['2026-03-11T09:45:00', 24910, 24960, 24895, 24950, 24910, 24890],
+  ]);
+  assert.equal(noSweep.trades.length, 0);
+
+  // Long in Mid-High (25100) -> target 1.68 Fib (25472); skipped when minStop > 100 (risk=100), taken when minStop=80.
+  const mhBars = [
+    ['2026-03-11T09:15:00', 25050, 25120, 25000, 25090, 25060, 25080], // stretch low 25000 -> risk 100
+    ['2026-03-11T09:30:00', 25090, 25130, 25080, 25110, 25100, 25085],
+    ['2026-03-11T09:45:00', 25110, 25160, 25095, 25150, 25110, 25090], // touches 25100
+    ['2026-03-12T11:00:00', 25150, 25480, 25140, 25475, 25200, 25100], // hits 25472
+  ];
+  const mh = runWeekly(mhBars, { risk: { lots: 1, lotSize: 1, minStop: 80 } });
+  assert.deepEqual(mh.trades.map(brief), [['long-first', 25100, 25472, 'target']]);
+  assert.equal(runWeekly(mhBars, { risk: { lots: 1, lotSize: 1, minStop: 120 } }).trades.length, 0);
+  assert.equal(
+    describeConfig(cfg({ holding: 'expiry', exits: { targetMode: 'weekly-fib' }, risk: { minStop: 80 } })),
+    'GIFTNIFTY · 15m · HMA 50/130 cross · weekly fib · min SL 80 · expiry'
+  );
+});

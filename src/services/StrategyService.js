@@ -83,12 +83,23 @@ export function describeInWords(config, setupCatalogue = []) {
     return [
       `On the ${tf} ${config.instrument.symbol || ''} chart: when ${f} crosses below ${sl}, wait for price to rise back to ${f} while ${f} is sloping down (its value at the last close below the close before) and go short the moment it touches.`,
       'The stop is the highest price of the previous stretch (since the previous cross);',
-      `the target is ${config.exits.targetR}× the risk.`,
-      config.exits.afterStop === 'red-candle' ? 'If the stop is breached the trade is held: it exits only if price passes the high of the first red candle after the breach, otherwise it runs to the target, and an opposite cross no longer reverses it.' : '',
+      config.risk?.minStop > 0 ? `entries with stop tighter than ${config.risk.minStop} pts are skipped;` : '',
+      config.exits.targetMode === 'weekly-fib'
+        ? 'targets use the prior expiry week H/M/L (Shorts in Mid–High target Mid if SL ≥ High else Low; Longs in Low–Mid require SL ≤ Low for Mid, and in Mid–High target 1.68 Fib).'
+        : `the target is ${config.exits.targetR}× the risk.`,
+      config.exits.afterStop === 'red-candle'
+        ? 'If the stop is breached the trade is held: it exits only if price passes the high of the first red candle after the breach, otherwise it runs to the target, and an opposite cross no longer reverses it.'
+        : config.exits.afterStop === 'flip'
+          ? 'If the stop is breached the trade exits and immediately flips once into the breakout direction with stop at the original entry and target at targetR × risk.'
+          : '',
       config.reentry ? 'After a target, short again each time price returns to that first touch price, until the stop is breached or the next cross.' : 'One trade per cross.',
       'Longs are the mirror image, and an opposite entry closes the open trade and reverses.',
       `Touch points come from the whole chart (night session included), but trades are only placed between ${config.session.start} and ${config.session.end || '15:30'}; a touch outside those hours is traded when price returns to it.`,
-      config.holding === 'intraday' ? `Everything is closed at ${config.session.exitTime}.` : 'Trades are held overnight until stop, target or reversal.',
+      config.holding === 'intraday'
+        ? `Everything is closed at ${config.session.exitTime}.`
+        : config.holding === 'expiry'
+          ? 'Trades are carried across sessions and closed at the weekly expiry 15:30 close.'
+          : 'Trades are held overnight until stop, target or reversal.',
     ].filter(Boolean).join(' ');
   }
   const tf = timeframeLabel(config.timeframe);
