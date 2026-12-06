@@ -50,15 +50,19 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   // afterStop: 'exit' = exit at the stop. 'red-candle' = when the stop is breached,
   // hold; exit only if price passes the high (short) / low (long) of the first red
   // (green) candle after the breach - otherwise the trade runs to its target.
-  exits: { targetR: 2, afterStop: 'exit' },
+  // 'flip' = exit at the stop and immediately flip once into the breakout direction
+  // with stop at the original entry and target = targetR x risk.
+  // targetMode: 'r' = targetR x risk; 'weekly-fib' = prior expiry week H/M/L + 1.68 Fib.
+  exits: { targetR: 2, targetMode: 'r', afterStop: 'exit' },
   reentry: true,
   // overnight: exit only on stop / target / reversal. intraday: also flat at
-  // session.exitTime, no entries until session.start the next day.
+  // session.exitTime, no entries until session.start the next day. expiry: carry
+  // across sessions and close at the NIFTY weekly expiry 15:30 close.
   holding: 'overnight',
   // Trading hours: trades are placed/exited only in [start, end). The setup and
   // touch points are read from the whole chart (GIFT NIFTY trades ~06:30-02:45).
   session: { start: '09:15', end: '15:30', exitTime: '15:15' },
-  risk: { lots: 1, lotSize: 1 },
+  risk: { lots: 1, lotSize: 1, minStop: 0 },
   alerts: { touch: true },
   // Analysis only: drawn on the trade chart and recorded on each trade (value at
   // entry / exit). It does NOT affect entries or exits.
@@ -70,8 +74,9 @@ export const STRATEGY_TYPES = [
   { key: 'hma-cross-pullback', label: 'Cross Pullback', description: 'Fast line crosses the slow line; enter on the pullback to the fast line.' },
 ];
 export const DEFAULTS_BY_TYPE = { 'level-touch': DEFAULT_CONFIG, 'hma-cross-pullback': DEFAULT_CROSS_CONFIG };
-export const HOLDING_MODES = ['overnight', 'intraday'];
-export const STOP_MODES = ['exit', 'red-candle'];
+export const HOLDING_MODES = ['overnight', 'intraday', 'expiry'];
+export const TARGET_MODES = ['r', 'weekly-fib'];
+export const STOP_MODES = ['exit', 'red-candle', 'flip'];
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -115,9 +120,10 @@ function checkTrend(config, err) {
   }
 }
 
-function checkRisk(config, err) {
+function checkRisk(config, err, withMinStop = false) {
   if (!isInt(config.risk.lots, 1, 1000)) err('risk.lots', 'Lots must be 1–1000');
   if (!isInt(config.risk.lotSize, 1, 100000)) err('risk.lotSize', 'Lot size must be a positive whole number');
+  if (withMinStop && !isInt(config.risk.minStop, 0, 2000)) err('risk.minStop', 'Min stop must be 0–2000 pts');
 }
 
 function checkTimes(session, keys, err) {
@@ -154,15 +160,16 @@ function normalizeCrossPullback(src) {
   const r = Number(config.exits.targetR);
   if (!Number.isFinite(r) || r < 0.5 || r > 20) err('exits.targetR', 'Target must be 0.5–20 × risk');
   config.exits.targetR = Math.round(r * 100) / 100;
-  if (!STOP_MODES.includes(config.exits.afterStop)) err('exits.afterStop', 'After the stop must be "exit" or "red-candle"');
+  if (!TARGET_MODES.includes(config.exits.targetMode)) err('exits.targetMode', 'Target mode must be "r" or "weekly-fib"');
+  if (!STOP_MODES.includes(config.exits.afterStop)) err('exits.afterStop', 'After the stop must be "exit", "red-candle", or "flip"');
   config.reentry = !!config.reentry;
-  if (!HOLDING_MODES.includes(config.holding)) err('holding', 'Holding must be overnight or intraday');
+  if (!HOLDING_MODES.includes(config.holding)) err('holding', 'Holding must be overnight, intraday, or expiry');
   if (checkTimes(config.session, ['start', 'end', 'exitTime'], err)) {
     const [st, en, ex] = ['start', 'end', 'exitTime'].map((k) => toMinutes(config.session[k]));
     if (st >= en) err('session.end', 'Trading hours must end after they start');
     else if (ex <= st || ex > en) err('session.exitTime', 'Intraday close must be within trading hours');
   }
-  checkRisk(config, err);
+  checkRisk(config, err, true);
   config.alerts.touch = !!config.alerts.touch;
   return { config, errors };
 }
@@ -226,7 +233,10 @@ export function describeTrend(t) {
 export function describeConfig(c) {
   const tf = c.timeframe === 'minute' ? '1m' : c.timeframe.replace('minute', 'm');
   if (c.type === 'hma-cross-pullback') {
-    return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} cross · ${c.exits.targetR}R${c.exits.afterStop === 'red-candle' ? ' · red-candle stop' : ''} · ${c.holding}`;
+    const targetTag = c.exits.targetMode === 'weekly-fib' ? 'weekly fib' : `${c.exits.targetR}R`;
+    const stopTag = c.exits.afterStop === 'red-candle' ? ' · red-candle stop' : c.exits.afterStop === 'flip' ? ' · flip on stop' : '';
+    const minTag = c.risk?.minStop > 0 ? ` · min SL ${c.risk.minStop}` : '';
+    return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} cross · ${targetTag}${stopTag}${minTag} · ${c.holding}`;
   }
   return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} · ${c.setups.length} setup${c.setups.length === 1 ? '' : 's'}`;
 }

@@ -18,7 +18,11 @@
  *  5. Re-entry: while flat after a target / intraday exit, short again whenever
  *     price touches the same touch point - until the stop is breached or the
  *     next cross.
- *  6. Reversal: an open trade is closed when the opposite setup's entry fires.
+ *  6. Signal replacement & reversal: an armed setup (e.g. short at 25500) stays
+ *     live across an opposite cross until either its own stop is breached OR the
+ *     opposite cross gets its first touch (e.g. long at 25100 is signaled), which
+ *     cancels the old level. An open trade is closed when the opposite setup's
+ *     entry fires.
  *  7. Intraday mode: flat at session.exitTime; no entries until session.start.
  *  8. Red-candle stop (exits.afterStop = 'red-candle'; default 'exit' = exit at
  *     the stop). When price breaches the stop the trade is NOT exited:
@@ -53,18 +57,80 @@
 
 import { computeTrendSeries, liveLineAt, liveMeetingPrice } from '../indicators.js';
 import { normalizeCandle, parseCandleTime, formatCandleTimestamp } from '../session.js';
+import { expiryDates } from '../../expiries.js';
 
 const IST_MS = 330 * 60000;
 const DAY_MS = 86400000;
+const isoDate = (d) => d.toISOString().slice(0, 10);
+const istDate = (ms) => isoDate(new Date(ms + IST_MS));
+const sessDay = (ms) => isoDate(new Date(ms + IST_MS - 6 * 3600000));
 const istMinutes = (ms) => Math.floor((((ms + IST_MS) % DAY_MS) + DAY_MS) % DAY_MS / 60000);
 const toMinutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+const timeframeMinutes = (tf) => (tf === 'minute' ? 1 : Number(String(tf || '15minute').replace('minute', '')) || 15);
 const round2 = (v) => Math.round(v * 100) / 100;
+
+/** Precompute expiry dates and per-day GIFT NIFTY high/low for weekly Fib & expiry carry. */
+function buildWeeklyContext(bars) {
+  if (!bars.length) return () => null;
+  const expiries = expiryDates(sessDay(bars[0].ts), isoDate(new Date(bars.at(-1).ts + 14 * DAY_MS)));
+  const giftDay = new Map();
+  for (const b of bars) {
+    const k = sessDay(b.ts);
+    const cur = giftDay.get(k);
+    if (!cur) giftDay.set(k, { high: b.high, low: b.low });
+    else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); }
+  }
+  const cache = new Map();
+  return (ts) => {
+    const day = istDate(ts);
+    if (cache.has(day)) return cache.get(day);
+    const expIdx = expiries.findIndex((e) => e > day);
+    let wk = null;
+    if (expIdx >= 2) {
+      const baseFrom = expiries[expIdx - 2];
+      const baseTo = expiries[expIdx - 1];
+      const keys = [...giftDay.keys()].filter((k) => k > baseFrom && k <= baseTo);
+      if (keys.length) {
+        const H = Math.max(...keys.map((k) => giftDay.get(k).high));
+        const L = Math.min(...keys.map((k) => giftDay.get(k).low));
+        const expiry = expiries[expIdx];
+        wk = { H, M: (H + L) / 2, L, box: H - L, expiry, expEndTs: Date.parse(`${expiry}T15:30:00+05:30`) };
+      }
+    }
+    cache.set(day, wk);
+    return wk;
+  };
+}
+
+/** Resolve weekly Fibonacci H/M/L target and filter rules for one entry, or null if skipped. */
+function weeklyFibTarget(side, entry, stop, wk) {
+  if (!wk || wk.box <= 0) return null;
+  const { H, M, L, box } = wk;
+  if (entry > H || entry < L) return null;
+  let target;
+  if (side === 'short') {
+    if (entry < M) return null;
+    target = stop >= H ? M : L;
+    if (target >= entry) return null;
+  } else {
+    if (entry < M) {
+      if (stop > L) return null;
+      target = M;
+    } else {
+      target = L + 1.68 * box;
+    }
+    if (target <= entry) return null;
+  }
+  return target;
+}
 
 export const CROSS_SETUP_NAMES = {
   'short-first': 'Short · first touch',
   'short-reentry': 'Short · re-entry',
+  'short-flip': 'Short · SL flip',
   'long-first': 'Long · first touch',
   'long-reentry': 'Long · re-entry',
+  'long-flip': 'Long · SL flip',
 };
 
 /** Highest high (short) / lowest low (long) of the previous stretch: bars from..to. */
@@ -106,13 +172,19 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       ? (i) => (Number.isFinite(fast[i - 1]) ? { a: fast[i - 1], b: 0 } : null)
       : (i) => liveLineAt(closes, fastType, fastPeriod, i));
   const R = config.exits.targetR;
+  const weeklyFib = config.exits.targetMode === 'weekly-fib';
   const intraday = config.holding === 'intraday';
+  const expiryHold = config.holding === 'expiry';
+  const minStop = config.risk?.minStop || 0;
+  const barMs = timeframeMinutes(config.timeframe) * 60000;
+  const weekForBar = (weeklyFib || expiryHold) ? buildWeeklyContext(bars) : () => null;
   const startMin = toMinutes(config.session.start);
   const exitMin = toMinutes(config.session.exitTime);
   const fromMs = Date.parse(`${from}T00:00:00+05:30`);
   const toMs = Date.parse(`${to}T23:59:59.999+05:30`);
 
-  let setup = null; // { id, side, phase: 'first'|'armed', stop, touch, touchTs, touchMarket, target, dead, crossTs }
+  let pending = null; // latest cross waiting for its first touch
+  let armed = null;   // { id, side, phase: 'armed', stop, touch, touchTs, touchMarket, target, dead, crossTs }
   let pos = null;   // { side, kind, entry, entryTs, entryIndex, stop, target, touch, setupId }
   let lastCross = -1;
   let seq = 0;
@@ -154,6 +226,33 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   const tradesAt = (b, price) => b.low <= price && b.high >= price;
   const beyond = (side, price, stop) => (side === 'short' ? price >= stop : price <= stop);
   const redCandleStop = config.exits.afterStop === 'red-candle';
+  const flipOnStop = config.exits.afterStop === 'flip';
+  // Close an open trade at its breached stop and, in 'flip' mode, stop-and-reverse once.
+  const exitAtStop = (i, exitPrice) => {
+    const b = bars[i];
+    const { side, entry, entryIndex, setupId, touch, touchTs, touchMarket, isFlip } = pos;
+    close(exitPrice, i, 'stop');
+    if (armed && armed.id === setupId) armed.dead = true;
+    if (!flipOnStop || isFlip) return;
+    const flipSide = side === 'short' ? 'long' : 'short';
+    const flipRisk = flipSide === 'long' ? exitPrice - entry : entry - exitPrice;
+    if (flipRisk <= 0) return;
+    pos = {
+      side: flipSide,
+      kind: 'flip',
+      isFlip: true,
+      entry: exitPrice,
+      entryTs: b.ts,
+      entryIndex: i,
+      stop: entry,
+      target: flipSide === 'long' ? exitPrice + R * flipRisk : exitPrice - R * flipRisk,
+      touch,
+      touchTs,
+      touchMarket,
+      setupId,
+    };
+    if (i > entryIndex && touched(flipSide, b, entry)) close(entry, i, 'stop');
+  };
   // Red-candle mode: after a stop breach, look for the first candle against the trade.
   const track = (i) => {
     if (!pos || !redCandleStop) return;
@@ -162,7 +261,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
     if (!pos.breached && touched(pos.side, b, pos.stop)) {
       pos.breached = true;
       pos.breachTs = b.ts;
-      if (setup && setup.id === pos.setupId) setup.dead = true; // no more re-entries
+      if (armed && armed.id === pos.setupId) armed.dead = true; // no more re-entries
     }
     if (pos.breached && pos.confirm == null && (short ? b.close < b.open : b.close > b.open)) {
       pos.confirm = short ? b.high : b.low;
@@ -184,18 +283,25 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       if (tradingHours) {
         if (intraday && mins >= exitMin) {
           close(b.open, i, 'intraday exit');
+        } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+          close(b.open, i, 'expiry exit');
         } else if (pos.confirmTriggered) {
           close(b.open, i, 'red candle'); // passed the level outside trading hours
         } else if (confirmHit) {
           close(beyond(pos.side, b.open, pos.confirm) ? b.open : pos.confirm, i, 'red candle');
-        } else if (i > pos.entryIndex && (pos.breached || !touched(pos.side, b, pos.stop)) && (short ? b.low <= pos.target : b.high >= pos.target)) {
+        } else if (i > pos.entryIndex && (pos.breached || !touched(pos.side, b, pos.stop)) && Number.isFinite(pos.target) && (short ? b.low <= pos.target : b.high >= pos.target)) {
           // (a bar that both breaches the stop and reaches the target is not counted as a target)
           const gap = short ? b.open <= pos.target : b.open >= pos.target;
           close(gap ? b.open : pos.target, i, 'target');
+        } else if (expiryHold && pos.expEndTs != null && b.ts + barMs >= pos.expEndTs) {
+          close(b.close, i, 'expiry exit');
         }
         if (!pos) exitedThisBar = true;
       } else if (intraday) {
         close(b.open, i, 'intraday exit');
+        exitedThisBar = true;
+      } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+        close(b.open, i, 'expiry exit');
         exitedThisBar = true;
       } else if (confirmHit) {
         pos.confirmTriggered = true;
@@ -206,76 +312,113 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       if (intraday && mins >= exitMin) {
         close(b.open, i, 'intraday exit');
         exitedThisBar = true;
-      } else if (touched(pos.side, b, pos.stop)) {
-        const sid = pos.setupId;
-        close(beyond(pos.side, b.open, pos.stop) ? b.open : pos.stop, i, 'stop');
-        if (setup && setup.id === sid) setup.dead = true;
+      } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+        close(b.open, i, 'expiry exit');
         exitedThisBar = true;
-      } else if (i > pos.entryIndex && (short ? b.low <= pos.target : b.high >= pos.target)) {
+      } else if (touched(pos.side, b, pos.stop)) {
+        exitAtStop(i, beyond(pos.side, b.open, pos.stop) ? b.open : pos.stop);
+        exitedThisBar = true;
+      } else if (i > pos.entryIndex && Number.isFinite(pos.target) && (short ? b.low <= pos.target : b.high >= pos.target)) {
         const gap = short ? b.open <= pos.target : b.open >= pos.target;
         close(gap ? b.open : pos.target, i, 'target');
+        exitedThisBar = true;
+      } else if (expiryHold && pos.expEndTs != null && b.ts + barMs >= pos.expEndTs) {
+        close(b.close, i, 'expiry exit');
         exitedThisBar = true;
       }
     } else if (pos && intraday) {
       // Intraday trades never stay open outside trading hours (safety net; normally closed at exitMin).
       close(b.open, i, 'intraday exit');
       exitedThisBar = true;
+    } else if (pos && expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+      close(b.open, i, 'expiry exit');
+      exitedThisBar = true;
     }
 
-    // 2. The live setup, on the full chart.
-    if (setup && !setup.dead) {
-      const { side } = setup;
-      // A breached trade in red-candle mode is not reversed by the opposite setup.
-      const canTrade = entryWindow && !exitedThisBar && (!pos || (pos.side !== side && !(redCandleStop && pos.breached)));
-      const enter = (fill, kind) => {
-        if (pos) close(fill, i, 'reversal');
-        pos = { side, kind, entry: fill, entryTs: b.ts, entryIndex: i, stop: setup.stop, target: setup.target, touch: setup.touch, touchTs: setup.touchTs, touchMarket: setup.touchMarket, setupId: setup.id };
-        // Conservative: if this bar also reached the stop, assume it came after the entry.
-        if (redCandleStop) track(i);
-        else if (touched(side, b, setup.stop)) {
-          close(setup.stop, i, 'stop');
-          setup.dead = true;
+    // 2. Pending cross & live armed setup, on the full chart.
+    // A breached trade in red-candle mode is not reversed by the opposite setup.
+    const canTrade = (s) => entryWindow && !exitedThisBar && (!pos || (pos.side !== s.side && !(redCandleStop && pos.breached)));
+    const enter = (s, fill, kind) => {
+      if (minStop > 0 && Math.abs(fill - s.stop) < minStop) {
+        s.dead = true;
+        return;
+      }
+      const wk = weekForBar(b.ts);
+      let target = s.target;
+      if (weeklyFib) {
+        target = weeklyFibTarget(s.side, fill, s.stop, wk);
+        if (target == null) {
+          s.dead = true;
+          return;
         }
+        s.target = target;
+      }
+      if (pos) close(fill, i, 'reversal');
+      pos = {
+        side: s.side,
+        kind,
+        entry: fill,
+        entryTs: b.ts,
+        entryIndex: i,
+        stop: s.stop,
+        target,
+        expEndTs: wk?.expEndTs ?? null,
+        touch: s.touch,
+        touchTs: s.touchTs,
+        touchMarket: s.touchMarket,
+        setupId: s.id,
       };
+      // Conservative: if this bar also reached the stop, assume it came after the entry.
+      if (redCandleStop) track(i);
+      else if (touched(s.side, b, s.stop)) exitAtStop(i, s.stop);
+    };
 
+    let justArmed = false;
+    if (pending && !pending.dead) {
+      const { side } = pending;
       // The first touch only counts while the fast line slopes the setup's way,
       // judged on completed candles: down for a short (its value at the last
       // close below the close before), up for a long.
       const sloping = i >= 2 && Number.isFinite(fast[i - 1]) && Number.isFinite(fast[i - 2])
         && (side === 'short' ? fast[i - 1] < fast[i - 2] : fast[i - 1] > fast[i - 2]);
-      if (setup.phase === 'first') {
-        // First touch of the LIVE fast line - at any hour - while it slopes the right way.
-        const live = sloping ? liveFast(i) : null;
-        const meet = live && liveMeetingPrice(live);
-        // Opened already at/past the line (a gap): the touch is at the open, and the
-        // touch point is the line's live value at that moment. Otherwise price met
-        // the line at `meet` if the bar reached it.
-        const gapped = live && (side === 'short' ? b.open >= meet : b.open <= meet);
-        if (live && (gapped || touched(side, b, meet))) {
-          const line = gapped ? live.a + live.b * b.open : meet;
-          if (!trackAll && beyond(side, line, setup.stop)) {
-            setup.dead = true; // line already beyond the stop: the setup is broken
-          } else {
-            setup.touch = line;
-            setup.touchTs = b.ts;
-            setup.touchMarket = gapped ? b.open : meet; // the price at the moment of the touch
-            setup.target = side === 'short' ? line - R * (setup.stop - line) : line + R * (line - setup.stop);
-            setup.phase = 'armed';
-            if (canTrade && tradesAt(b, line)) enter(line, 'first');
-            else setup.firstPending = true; // touched outside trading hours, or gapped past: trade it AT the touch point later
-          }
+      const live = sloping ? liveFast(i) : null;
+      const meet = live && liveMeetingPrice(live);
+      // Opened already at/past the line (a gap): the touch is at the open, and the
+      // touch point is the line's live value at that moment. Otherwise price met
+      // the line at `meet` if the bar reached it.
+      const gapped = live && (side === 'short' ? b.open >= meet : b.open <= meet);
+      if (live && (gapped || touched(side, b, meet))) {
+        const line = gapped ? live.a + live.b * b.open : meet;
+        if (!trackAll && beyond(side, line, pending.stop)) {
+          pending.dead = true; // line already beyond the stop: the setup is broken
+        } else {
+          pending.touch = line;
+          pending.touchTs = b.ts;
+          pending.touchMarket = gapped ? b.open : meet; // the price at the moment of the touch
+          pending.target = side === 'short' ? line - R * (pending.stop - line) : line + R * (line - pending.stop);
+          pending.phase = 'armed';
+          // First touch signals this side and supersedes any earlier armed opposite level.
+          armed = pending;
+          pending = null;
+          justArmed = true;
+          if (canTrade(armed) && tradesAt(b, line)) enter(armed, line, 'first');
+          else armed.firstPending = true; // touched outside trading hours, or gapped past: trade it AT the touch point later
         }
-      } else if (canTrade && (setup.firstPending || config.reentry) && tradesAt(b, setup.touch)) {
-        const kind = setup.firstPending ? 'first' : 'reentry';
-        setup.firstPending = false;
-        enter(setup.touch, kind);
       }
-
-      // A stop breach on the chart - at any hour - ends the setup.
-      if (!trackAll && setup && !setup.dead && touched(side, b, setup.stop)) setup.dead = true;
+      // A stop breach before the first touch kills the pending cross.
+      if (!trackAll && pending && !pending.dead && touched(pending.side, b, pending.stop)) pending.dead = true;
     }
 
-    // 3. Bar close: detect a cross and start a new setup.
+    if (!justArmed && armed && !armed.dead && canTrade(armed) && (armed.firstPending || config.reentry) && tradesAt(b, armed.touch)) {
+      const kind = armed.firstPending ? 'first' : 'reentry';
+      armed.firstPending = false;
+      enter(armed, armed.touch, kind);
+    }
+
+    // A stop breach on the chart - at any hour - ends the armed setup.
+    if (!trackAll && armed && !armed.dead && touched(armed.side, b, armed.stop)) armed.dead = true;
+
+    // 3. Bar close: detect a cross and start a new pending setup (previous armed stays live until touched or stopped).
     if (i >= 1 && [fast[i], fast[i - 1], slow[i], slow[i - 1]].every(Number.isFinite)) {
       const bear = fast[i - 1] >= slow[i - 1] && fast[i] < slow[i];
       const bull = fast[i - 1] <= slow[i - 1] && fast[i] > slow[i];
@@ -284,8 +427,8 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
         const side = bear ? 'short' : 'long';
         const sloped = bear ? fast[i] < fast[i - 1] : fast[i] > fast[i - 1];
         const windowStart = Math.max(lastCross, 0); // whole stretch from the previous cross candle (or the start of data)
-        setup = { id: ++seq, side, phase: 'first', stop: swingStop(side, bars, windowStart, i), touch: null, touchTs: null, touchMarket: null, target: null, dead: false, firstPending: false, crossTs: b.ts, slopedAtCross: sloped };
-        setups.push(setup);
+        pending = { id: ++seq, side, phase: 'first', stop: swingStop(side, bars, windowStart, i), touch: null, touchTs: null, touchMarket: null, target: null, dead: false, firstPending: false, crossTs: b.ts, slopedAtCross: sloped };
+        setups.push(pending);
         lastCross = i;
       }
     }

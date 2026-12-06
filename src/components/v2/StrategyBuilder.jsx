@@ -359,32 +359,52 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
               <Row label="Stop loss" hint="Highest high (short) / lowest low (long) while both lines moved the other way since the previous cross">
                 <span className="gb-row-value">Swing of the previous trend</span>
               </Row>
-              <Row label="Target" hint="Multiple of the risk (touch point to stop)" error={errors['exits.targetR']} htmlFor="sb-target">
-                <span className="gb-trend-line">
-                  <input id="sb-target" type="number" min="0.5" max="20" step="0.5" value={config.exits.targetR} onChange={(e) => update('exits.targetR', e.target.value === '' ? '' : Number(e.target.value))} />
-                  <span className="gb-row-value">× risk</span>
-                </span>
+              <Row
+                label="Target"
+                hint={config.exits.targetMode === 'weekly-fib'
+                  ? 'Prior expiry week H/M/L targets (Short: Mid if SL ≥ High else Low, ignores < Mid or > High; Long: Mid if SL ≤ Low, else 1.68 Fib in Mid–High, ignores < Low or > High).'
+                  : 'Multiple of the risk (touch point to stop)'}
+                error={errors['exits.targetMode'] || errors['exits.targetR']}
+                htmlFor="sb-target"
+              >
+                <div className="gb-trend-line">
+                  <div role="radiogroup" aria-label="Target mode" className="gb-segmented">
+                    {(meta.targetModes || ['r', 'weekly-fib']).map((tm) => (
+                      <button key={tm} type="button" role="radio" aria-checked={(config.exits.targetMode || 'r') === tm} onClick={() => update('exits.targetMode', tm)}>
+                        {tm === 'weekly-fib' ? 'Weekly Fib' : 'R multiple'}
+                      </button>
+                    ))}
+                  </div>
+                  {(config.exits.targetMode || 'r') === 'r' && (
+                    <span className="gb-trend-line">
+                      <input id="sb-target" type="number" min="0.5" max="20" step="0.5" value={config.exits.targetR} onChange={(e) => update('exits.targetR', e.target.value === '' ? '' : Number(e.target.value))} />
+                      <span className="gb-row-value">× risk</span>
+                    </span>
+                  )}
+                </div>
               </Row>
               <Row
                 label="When the stop is hit"
                 hint={config.exits.afterStop === 'red-candle'
                   ? 'Hold; exit only if price passes the high of the first red candle after the breach (low of the first green candle for longs). Otherwise run to target. The setup ends at the breach.'
-                  : 'Exit at the stop; the setup ends.'}
+                  : config.exits.afterStop === 'flip'
+                    ? 'Exit at the stop and immediately flip once into the breakout direction with stop at the original entry and target = targetR × risk.'
+                    : 'Exit at the stop; the setup ends.'}
                 error={errors['exits.afterStop']}
               >
                 <div role="radiogroup" aria-label="When the stop is hit" className="gb-segmented">
-                  {(meta.stopModes || ['exit', 'red-candle']).map((m) => (
+                  {(meta.stopModes || ['exit', 'red-candle', 'flip']).map((m) => (
                     <button key={m} type="button" role="radio" aria-checked={(config.exits.afterStop || 'exit') === m} onClick={() => update('exits.afterStop', m)}>
-                      {m === 'exit' ? 'Exit at stop' : 'Red-candle confirm'}
+                      {m === 'exit' ? 'Exit at stop' : m === 'red-candle' ? 'Red-candle confirm' : 'Flip on stop'}
                     </button>
                   ))}
                 </div>
               </Row>
               <Row label="Holding" error={errors.holding}>
                 <div role="radiogroup" aria-label="Holding" className="gb-segmented">
-                  {(meta.holdingModes || ['overnight', 'intraday']).map((h) => (
+                  {(meta.holdingModes || ['overnight', 'intraday', 'expiry']).map((h) => (
                     <button key={h} type="button" role="radio" aria-checked={config.holding === h} onClick={() => update('holding', h)}>
-                      {h === 'overnight' ? 'Overnight' : 'Intraday'}
+                      {h === 'overnight' ? 'Overnight' : h === 'intraday' ? 'Intraday' : 'Expiry'}
                     </button>
                   ))}
                 </div>
@@ -403,7 +423,11 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
             </div>
             <p>
               The setup, touch point and stop are read from the whole {config.instrument.symbol || ''} chart, including the night session; trades happen only in trading hours.
-              {' '}{config.holding === 'overnight' ? 'Overnight: a trade stays open until its stop, target or a reversal.' : 'Intraday: everything is closed at the close time each day.'}
+              {' '}{config.holding === 'overnight'
+                ? 'Overnight: a trade stays open until its stop, target or a reversal.'
+                : config.holding === 'expiry'
+                  ? 'Expiry: carried across sessions and closed at the weekly expiry 15:30 close.'
+                  : 'Intraday: everything is closed at the close time each day.'}
             </p>
           </section>
           )}
@@ -481,6 +505,14 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
               <Row label="Lot size" hint="Units per lot, used to turn points into ₹" error={errors['risk.lotSize']} htmlFor="sb-lotsize">
                 <input id="sb-lotsize" type="number" min="1" step="1" value={config.risk.lotSize} onChange={(e) => update('risk.lotSize', e.target.value === '' ? '' : Number(e.target.value))} />
               </Row>
+              {!isLevel && (
+                <Row label="Min stop distance" hint="Skip entries whose SL is tighter than this (0 = no filter)" error={errors['risk.minStop']} htmlFor="sb-minstop">
+                  <span className="gb-trend-line">
+                    <input id="sb-minstop" type="number" min="0" max="2000" step="10" value={config.risk.minStop ?? 0} onChange={(e) => update('risk.minStop', e.target.value === '' ? '' : Number(e.target.value))} />
+                    <span className="gb-row-value">pts</span>
+                  </span>
+                </Row>
+              )}
             </div>
           </section>
 
