@@ -52,9 +52,14 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   // (green) candle after the breach - otherwise the trade runs to its target.
   // 'flip' = exit at the stop and immediately flip once into the breakout direction
   // with stop at the original entry and target = targetR x risk.
+  // 'reverse-touch' = exit at the stop; no reversal while a trade is open - after the stop
+  // the opposite setup is traded at its HMA 50 touch level (an earlier touch counts).
   // targetMode: 'r' = targetR x risk; 'weekly-fib' = prior expiry week H/M/L + 1.68 Fib.
   exits: { targetR: 2, targetMode: 'r', afterStop: 'exit' },
   reentry: true,
+  // positions: 'single' = one trade, an opposite entry reverses it. 'both' = one short and
+  // one long can be open together, each with its own stop and target.
+  positions: 'single',
   // overnight: exit only on stop / target / reversal. intraday: also flat at
   // session.exitTime, no entries until session.start the next day. expiry: carry
   // across sessions and close at the NIFTY weekly expiry 15:30 close.
@@ -62,7 +67,7 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   // Trading hours: trades are placed/exited only in [start, end). The setup and
   // touch points are read from the whole chart (GIFT NIFTY trades ~06:30-02:45).
   session: { start: '09:15', end: '15:30', exitTime: '15:15' },
-  risk: { lots: 1, lotSize: 1, minStop: 0 },
+  risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 0 },
   alerts: { touch: true },
   // Analysis only: drawn on the trade chart and recorded on each trade (value at
   // entry / exit). It does NOT affect entries or exits.
@@ -76,7 +81,8 @@ export const STRATEGY_TYPES = [
 export const DEFAULTS_BY_TYPE = { 'level-touch': DEFAULT_CONFIG, 'hma-cross-pullback': DEFAULT_CROSS_CONFIG };
 export const HOLDING_MODES = ['overnight', 'intraday', 'expiry'];
 export const TARGET_MODES = ['r', 'weekly-fib'];
-export const STOP_MODES = ['exit', 'red-candle', 'flip'];
+export const STOP_MODES = ['exit', 'red-candle', 'flip', 'reverse-touch'];
+export const POSITION_MODES = ['single', 'both'];
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -124,6 +130,8 @@ function checkRisk(config, err, withMinStop = false) {
   if (!isInt(config.risk.lots, 1, 1000)) err('risk.lots', 'Lots must be 1–1000');
   if (!isInt(config.risk.lotSize, 1, 100000)) err('risk.lotSize', 'Lot size must be a positive whole number');
   if (withMinStop && !isInt(config.risk.minStop, 0, 2000)) err('risk.minStop', 'Min stop must be 0–2000 pts');
+  if (withMinStop && !isInt(config.risk.maxStop ?? 0, 0, 5000)) err('risk.maxStop', 'Max stop must be 0–5000 pts (0 = no limit)');
+  else if (withMinStop) config.risk.maxStop = config.risk.maxStop ?? 0;
 }
 
 function checkTimes(session, keys, err) {
@@ -146,6 +154,7 @@ function normalizeCrossPullback(src) {
     trend: { ...d.trend, ...(src.trend || {}) },
     exits: { ...d.exits, ...(src.exits || {}) },
     reentry: src.reentry ?? d.reentry,
+    positions: src.positions ?? d.positions,
     holding: src.holding ?? d.holding,
     session: { ...d.session, ...(src.session || {}) },
     risk: { ...d.risk, ...(src.risk || {}) },
@@ -161,7 +170,9 @@ function normalizeCrossPullback(src) {
   if (!Number.isFinite(r) || r < 0.5 || r > 20) err('exits.targetR', 'Target must be 0.5–20 × risk');
   config.exits.targetR = Math.round(r * 100) / 100;
   if (!TARGET_MODES.includes(config.exits.targetMode)) err('exits.targetMode', 'Target mode must be "r" or "weekly-fib"');
-  if (!STOP_MODES.includes(config.exits.afterStop)) err('exits.afterStop', 'After the stop must be "exit", "red-candle", or "flip"');
+  if (!STOP_MODES.includes(config.exits.afterStop)) err('exits.afterStop', 'After the stop must be "exit", "red-candle", "flip" or "reverse-touch"');
+  if (config.positions == null) config.positions = 'single';
+  if (!POSITION_MODES.includes(config.positions)) err('positions', 'Positions must be "single" or "both"');
   config.reentry = !!config.reentry;
   if (!HOLDING_MODES.includes(config.holding)) err('holding', 'Holding must be overnight, intraday, or expiry');
   if (checkTimes(config.session, ['start', 'end', 'exitTime'], err)) {
@@ -234,9 +245,11 @@ export function describeConfig(c) {
   const tf = c.timeframe === 'minute' ? '1m' : c.timeframe.replace('minute', 'm');
   if (c.type === 'hma-cross-pullback') {
     const targetTag = c.exits.targetMode === 'weekly-fib' ? 'weekly fib' : `${c.exits.targetR}R`;
-    const stopTag = c.exits.afterStop === 'red-candle' ? ' · red-candle stop' : c.exits.afterStop === 'flip' ? ' · flip on stop' : '';
+    const stopTag = { 'red-candle': ' · red-candle stop', flip: ' · flip on stop', 'reverse-touch': ' · reverse on next touch' }[c.exits.afterStop] || '';
     const minTag = c.risk?.minStop > 0 ? ` · min SL ${c.risk.minStop}` : '';
-    return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} cross · ${targetTag}${stopTag}${minTag} · ${c.holding}`;
+    const maxTag = c.risk?.maxStop > 0 ? ` · max SL ${c.risk.maxStop}` : '';
+    const posTag = c.positions === 'both' ? ' · long + short together' : '';
+    return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} cross · ${targetTag}${stopTag}${minTag}${maxTag}${posTag} · ${c.holding}`;
   }
   return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} · ${c.setups.length} setup${c.setups.length === 1 ? '' : 's'}`;
 }

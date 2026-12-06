@@ -84,17 +84,19 @@ function buildWeeklyContext(bars) {
   return (ts) => {
     const day = istDate(ts);
     if (cache.has(day)) return cache.get(day);
-    const expIdx = expiries.findIndex((e) => e > day);
+    // Levels = the last COMPLETED expiry week (on expiry day itself that is the week
+    // before, not the one ending today); a trade entered on expiry day runs to the next expiry.
+    const cur = expiries.findIndex((e) => e >= day);
     let wk = null;
-    if (expIdx >= 2) {
-      const baseFrom = expiries[expIdx - 2];
-      const baseTo = expiries[expIdx - 1];
+    if (cur >= 2) {
+      const baseFrom = expiries[cur - 2];
+      const baseTo = expiries[cur - 1];
       const keys = [...giftDay.keys()].filter((k) => k > baseFrom && k <= baseTo);
       if (keys.length) {
         const H = Math.max(...keys.map((k) => giftDay.get(k).high));
         const L = Math.min(...keys.map((k) => giftDay.get(k).low));
-        const expiry = expiries[expIdx];
-        wk = { H, M: (H + L) / 2, L, box: H - L, expiry, expEndTs: Date.parse(`${expiry}T15:30:00+05:30`) };
+        const expiry = expiries[cur] > day ? expiries[cur] : expiries[cur + 1];
+        wk = expiry ? { H, M: (H + L) / 2, L, box: H - L, expiry, expEndTs: Date.parse(`${expiry}T15:30:00+05:30`) } : null;
       }
     }
     cache.set(day, wk);
@@ -176,6 +178,10 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   const intraday = config.holding === 'intraday';
   const expiryHold = config.holding === 'expiry';
   const minStop = config.risk?.minStop || 0;
+  const maxStop = config.risk?.maxStop || 0;
+  // 'both': one short and one long can be open together, each with its own stop and target
+  // (an opposite entry does not close the open trade). 'single': one trade; an opposite entry reverses it.
+  const both = config.positions === 'both';
   const barMs = timeframeMinutes(config.timeframe) * 60000;
   const weekForBar = (weeklyFib || expiryHold) ? buildWeeklyContext(bars) : () => null;
   const startMin = toMinutes(config.session.start);
@@ -186,6 +192,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   let pending = null; // latest cross waiting for its first touch
   let armed = null;   // { id, side, phase: 'armed', stop, touch, touchTs, touchMarket, target, dead, crossTs }
   let pos = null;   // { side, kind, entry, entryTs, entryIndex, stop, target, touch, setupId }
+  const open = { short: null, long: null }; // 'both' mode: the open trade per side (pos is swapped in while handled)
   let lastCross = -1;
   let seq = 0;
   const trades = [];
@@ -214,6 +221,9 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       ...(pos.breachTs != null ? { breachTs: pos.breachTs, redCandleLevel: pos.confirm != null ? round2(pos.confirm) : null } : {}),
       points: round2(points),
       result: points > 0 ? 'win' : points < 0 ? 'loss' : 'flat',
+      // Credit-spread label: sell the strike nearest the entry (50s).
+      spread: pos.side === 'short' ? 'Bear call spread' : 'Bull put spread',
+      shortStrike: Math.round(pos.entry / 50) * 50,
       legs: [],
     });
     pos = null;
@@ -227,6 +237,9 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   const beyond = (side, price, stop) => (side === 'short' ? price >= stop : price <= stop);
   const redCandleStop = config.exits.afterStop === 'red-candle';
   const flipOnStop = config.exits.afterStop === 'flip';
+  // 'reverse-touch': no reversal while a trade is open; once its stop is hit, the opposite
+  // setup is traded at its HMA 50 touch level (a touch made before the stop counts as the level).
+  const reverseOnTouch = config.exits.afterStop === 'reverse-touch';
   // Close an open trade at its breached stop and, in 'flip' mode, stop-and-reverse once.
   const exitAtStop = (i, exitPrice) => {
     const b = bars[i];
@@ -246,6 +259,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       entryIndex: i,
       stop: entry,
       target: flipSide === 'long' ? exitPrice + R * flipRisk : exitPrice - R * flipRisk,
+      expEndTs: weekForBar(b.ts)?.expEndTs ?? null, // expiry mode: the flip closes at expiry too
       touch,
       touchTs,
       touchMarket,
@@ -274,72 +288,98 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
     const mins = istMinutes(b.ts);
     const tradingHours = mins >= startMin && mins < endMin;
     const entryWindow = tradingHours && (!intraday || mins < exitMin);
-    let exitedThisBar = false;
 
-    // 1. Manage the open trade - only possible during trading hours.
-    if (pos && redCandleStop) {
-      const short = pos.side === 'short';
-      const confirmHit = pos.confirm != null && i > pos.confirmIdx && touched(pos.side, b, pos.confirm);
-      if (tradingHours) {
-        if (intraday && mins >= exitMin) {
+    // 1. Manage the open trade(s) - only possible during trading hours.
+    const manage = () => {
+      let exitedThisBar = false;
+      if (pos && redCandleStop) {
+        const short = pos.side === 'short';
+        const confirmHit = pos.confirm != null && i > pos.confirmIdx && touched(pos.side, b, pos.confirm);
+        if (tradingHours) {
+          if (intraday && mins >= exitMin) {
+            close(b.open, i, 'intraday exit');
+          } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+            close(b.open, i, 'expiry exit');
+          } else if (pos.confirmTriggered) {
+            close(b.open, i, 'red candle'); // passed the level outside trading hours
+          } else if (confirmHit) {
+            close(beyond(pos.side, b.open, pos.confirm) ? b.open : pos.confirm, i, 'red candle');
+          } else if (i > pos.entryIndex && (pos.breached || !touched(pos.side, b, pos.stop)) && Number.isFinite(pos.target) && (short ? b.low <= pos.target : b.high >= pos.target)) {
+            // (a bar that both breaches the stop and reaches the target is not counted as a target)
+            const gap = short ? b.open <= pos.target : b.open >= pos.target;
+            close(gap ? b.open : pos.target, i, 'target');
+          } else if (expiryHold && pos.expEndTs != null && b.ts + barMs >= pos.expEndTs) {
+            close(b.close, i, 'expiry exit');
+          }
+          if (!pos) exitedThisBar = true;
+        } else if (intraday) {
           close(b.open, i, 'intraday exit');
+          exitedThisBar = true;
         } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
           close(b.open, i, 'expiry exit');
-        } else if (pos.confirmTriggered) {
-          close(b.open, i, 'red candle'); // passed the level outside trading hours
+          exitedThisBar = true;
         } else if (confirmHit) {
-          close(beyond(pos.side, b.open, pos.confirm) ? b.open : pos.confirm, i, 'red candle');
-        } else if (i > pos.entryIndex && (pos.breached || !touched(pos.side, b, pos.stop)) && Number.isFinite(pos.target) && (short ? b.low <= pos.target : b.high >= pos.target)) {
-          // (a bar that both breaches the stop and reaches the target is not counted as a target)
+          pos.confirmTriggered = true;
+        }
+        track(i);
+      } else if (pos && tradingHours) {
+        const short = pos.side === 'short';
+        if (intraday && mins >= exitMin) {
+          close(b.open, i, 'intraday exit');
+          exitedThisBar = true;
+        } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+          close(b.open, i, 'expiry exit');
+          exitedThisBar = true;
+        } else if (touched(pos.side, b, pos.stop)) {
+          exitAtStop(i, beyond(pos.side, b.open, pos.stop) ? b.open : pos.stop);
+          exitedThisBar = true;
+        } else if (i > pos.entryIndex && Number.isFinite(pos.target) && (short ? b.low <= pos.target : b.high >= pos.target)) {
           const gap = short ? b.open <= pos.target : b.open >= pos.target;
           close(gap ? b.open : pos.target, i, 'target');
+          exitedThisBar = true;
         } else if (expiryHold && pos.expEndTs != null && b.ts + barMs >= pos.expEndTs) {
           close(b.close, i, 'expiry exit');
+          exitedThisBar = true;
         }
-        if (!pos) exitedThisBar = true;
-      } else if (intraday) {
+      } else if (pos && intraday) {
+        // Intraday trades never stay open outside trading hours (safety net; normally closed at exitMin).
         close(b.open, i, 'intraday exit');
         exitedThisBar = true;
-      } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+      } else if (pos && expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
         close(b.open, i, 'expiry exit');
         exitedThisBar = true;
-      } else if (confirmHit) {
-        pos.confirmTriggered = true;
       }
-      track(i);
-    } else if (pos && tradingHours) {
-      const short = pos.side === 'short';
-      if (intraday && mins >= exitMin) {
-        close(b.open, i, 'intraday exit');
-        exitedThisBar = true;
-      } else if (expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
-        close(b.open, i, 'expiry exit');
-        exitedThisBar = true;
-      } else if (touched(pos.side, b, pos.stop)) {
-        exitAtStop(i, beyond(pos.side, b.open, pos.stop) ? b.open : pos.stop);
-        exitedThisBar = true;
-      } else if (i > pos.entryIndex && Number.isFinite(pos.target) && (short ? b.low <= pos.target : b.high >= pos.target)) {
-        const gap = short ? b.open <= pos.target : b.open >= pos.target;
-        close(gap ? b.open : pos.target, i, 'target');
-        exitedThisBar = true;
-      } else if (expiryHold && pos.expEndTs != null && b.ts + barMs >= pos.expEndTs) {
-        close(b.close, i, 'expiry exit');
-        exitedThisBar = true;
+      return exitedThisBar;
+    };
+    // 'both': each side's trade is handled on its own; a flip lands on the other side if it is free.
+    const stash = (side) => {
+      const p = pos;
+      pos = null;
+      if (p && p.side === side) open[side] = p;
+      else if (p && !open[p.side]) open[p.side] = p;
+    };
+    const exited = { short: false, long: false };
+    let exitedThisBar = false;
+    if (!both) exitedThisBar = manage();
+    else {
+      for (const side of ['short', 'long']) {
+        if (!open[side] || open[side].entryIndex === i) continue;
+        pos = open[side];
+        open[side] = null;
+        exited[side] = manage();
+        stash(side);
       }
-    } else if (pos && intraday) {
-      // Intraday trades never stay open outside trading hours (safety net; normally closed at exitMin).
-      close(b.open, i, 'intraday exit');
-      exitedThisBar = true;
-    } else if (pos && expiryHold && pos.expEndTs != null && b.ts >= pos.expEndTs) {
-      close(b.open, i, 'expiry exit');
-      exitedThisBar = true;
     }
 
     // 2. Pending cross & live armed setup, on the full chart.
     // A breached trade in red-candle mode is not reversed by the opposite setup.
-    const canTrade = (s) => entryWindow && !exitedThisBar && (!pos || (pos.side !== s.side && !(redCandleStop && pos.breached)));
+    const canTrade = (s) => {
+      if (!entryWindow) return false;
+      if (both) return !exited[s.side] && !open[s.side];
+      return !exitedThisBar && (!pos || (pos.side !== s.side && !reverseOnTouch && !(redCandleStop && pos.breached)));
+    };
     const enter = (s, fill, kind) => {
-      if (minStop > 0 && Math.abs(fill - s.stop) < minStop) {
+      if ((minStop > 0 && Math.abs(fill - s.stop) < minStop) || (maxStop > 0 && Math.abs(fill - s.stop) > maxStop)) {
         s.dead = true;
         return;
       }
@@ -371,6 +411,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       // Conservative: if this bar also reached the stop, assume it came after the entry.
       if (redCandleStop) track(i);
       else if (touched(s.side, b, s.stop)) exitAtStop(i, s.stop);
+      if (both) stash(s.side);
     };
 
     let justArmed = false;
@@ -436,6 +477,9 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
 
   // Settle anything still open at the last bar.
   if (pos && bars.length) close(bars[bars.length - 1].close, bars.length - 1, 'end of test');
+  for (const side of ['short', 'long']) {
+    if (open[side] && bars.length) { pos = open[side]; open[side] = null; close(bars[bars.length - 1].close, bars.length - 1, 'end of test'); }
+  }
 
   return {
     trades: trades.filter((t) => t.entryTs >= fromMs && t.entryTs <= toMs),

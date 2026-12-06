@@ -23,6 +23,7 @@ const tone = (v) => (v > 0 ? 'gb-pos' : v < 0 ? 'gb-neg' : '');
 const EXIT_LABELS = {
   target: 'Target', stop: 'Stop', 'stop loss': 'Stop', expiry: 'Expiry', reversal: 'Reversal',
   'intraday exit': 'Day close', 'end of test': 'Still open', 'red candle': 'Red candle',
+  'expiry exit': 'Expiry',
 };
 const exitLabel = (reason) => EXIT_LABELS[reason] || 'Reversal';
 // Weekly Levels names are "Mid Rising Long" -> "Mid · Rising Long"; Cross Pullback names already have a separator.
@@ -354,7 +355,10 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
                         aria-selected={selectedTrade?.entryTs === t.entryTs}
                       >
                         <td>{fmtDateTime(t.entryTs)}</td>
-                        <td className="gb-l">{setupLabel(t.setupName)}</td>
+                        <td className="gb-l">
+                          {setupLabel(t.setupName)}
+                          {t.shortStrike != null && <div className="gb-muted">Sell {t.shortStrike} {t.side === 'short' ? 'CE' : 'PE'}</div>}
+                        </td>
                         <td className="gb-hide-sm">{price(t.entryPrice)}</td>
                         <td className="gb-hide-sm">{price(t.exitPrice)}</td>
                         <td className="gb-l" title={t.legs.length > 1 ? `${t.legs.length} legs (reversed)` : t.exitReason}>

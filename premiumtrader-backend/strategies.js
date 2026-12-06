@@ -2,7 +2,7 @@
 
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { normalizeConfig, describeConfig, INDICATOR_TYPES, DEFAULT_CONFIG, DEFAULT_CROSS_CONFIG, DEFAULTS_BY_TYPE, STRATEGY_TYPES, HOLDING_MODES, TARGET_MODES, STOP_MODES, SETUP_CATALOGUE, TIMEFRAMES } from './strategy/config.js';
+import { normalizeConfig, describeConfig, INDICATOR_TYPES, DEFAULT_CONFIG, DEFAULT_CROSS_CONFIG, DEFAULTS_BY_TYPE, STRATEGY_TYPES, HOLDING_MODES, TARGET_MODES, STOP_MODES, POSITION_MODES, SETUP_CATALOGUE, TIMEFRAMES } from './strategy/config.js';
 import { loadKiteSession, saveKiteSession } from './kiteSession.js';
 import { getMeta, setMeta } from './db/index.js';
 
@@ -177,6 +177,7 @@ export function strategiesRouter(db, { verifyToken } = {}) {
       holdingModes: HOLDING_MODES,
       targetModes: TARGET_MODES,
       stopModes: STOP_MODES,
+      positionModes: POSITION_MODES,
       setups: SETUP_CATALOGUE,
       timeframes: TIMEFRAMES,
       indicators: INDICATOR_TYPES,
