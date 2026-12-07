@@ -132,7 +132,8 @@ export default function A2uiDemoCard({ trade = null }) {
   const [surfaces, setSurfaces] = useState([]);
 
   useEffect(() => {
-    processor.processMessages(messages);
+    const exists = processor.model.surfacesMap.has(SURFACE_ID);
+    processor.processMessages(exists ? messages.filter((m) => m.updateDataModel) : messages);
     setSurfaces(Array.from(processor.model.surfacesMap.values()));
   }, [processor, messages]);
 
