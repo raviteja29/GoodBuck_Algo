@@ -347,6 +347,13 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
                 checked={config.reentry}
                 onChange={(v) => update('reentry', v)}
               />
+              <SwitchRow
+                id="sb-skip-short-between"
+                label={`Skip Short when ${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50} is between lines`}
+                hint={`Skips short entries when ${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50} sits between ${config.trend.fastType.toUpperCase()} ${config.trend.fastPeriod} and ${config.trend.slowType.toUpperCase()} ${config.trend.slowPeriod} at the entry price`}
+                checked={!!config.filters?.skipShortBetweenLines}
+                onChange={(v) => update('filters.skipShortBetweenLines', v)}
+              />
               <Row label="Opposite signal"><span className="gb-row-value">Closes the open trade and reverses</span></Row>
             </div>
           </section>

@@ -29,6 +29,79 @@ const exitLabel = (reason) => EXIT_LABELS[reason] || 'Reversal';
 // Weekly Levels names are "Mid Rising Long" -> "Mid · Rising Long"; Cross Pullback names already have a separator.
 const setupLabel = (name = '') => (name.includes('·') ? name : name.replace(/^(\w+) /, '$1 · '));
 
+function computeStressStats(trades = []) {
+  if (!trades.length) return null;
+  const total = trades.reduce((a, t) => a + t.points, 0);
+  const byBest = [...trades].sort((a, b) => b.points - a.points);
+  const byWorst = [...trades].sort((a, b) => a.points - b.points);
+  const top1 = byBest[0]?.points ?? 0;
+  const top3 = byBest.slice(0, 3).reduce((a, t) => a + Math.max(0, t.points), 0);
+  const top5 = byBest.slice(0, 5).reduce((a, t) => a + Math.max(0, t.points), 0);
+  const worst1 = byWorst[0]?.points ?? 0;
+  const worst3 = byWorst.slice(0, 3).reduce((a, t) => a + Math.min(0, t.points), 0);
+  let maxLossStreak = 0;
+  let curStreak = 0;
+  let curStreakPts = 0;
+  let worstStreakPts = 0;
+  for (const t of trades) {
+    if (t.points < 0) {
+      curStreak += 1;
+      curStreakPts += t.points;
+      if (curStreak > maxLossStreak) maxLossStreak = curStreak;
+      if (curStreakPts < worstStreakPts) worstStreakPts = curStreakPts;
+    } else {
+      curStreak = 0;
+      curStreakPts = 0;
+    }
+  }
+  return {
+    total,
+    top1,
+    top3,
+    top5,
+    exTop3: total - top3,
+    exTop5: total - top5,
+    top3Share: total > 0 ? top3 / total : null,
+    top5Share: total > 0 ? top5 / total : null,
+    worst1,
+    worst3,
+    maxLossStreak,
+    worstStreakPts,
+  };
+}
+
+function computeSpreadRisk(trades = [], width = 100, credit = 30) {
+  const spreadTrades = trades.filter((t) => t.shortStrike != null);
+  if (!spreadTrades.length || width <= 0) return null;
+  let netPts = 0;
+  let maxCreditCount = 0;
+  let maxLossCount = 0;
+  let peak = 0;
+  let maxDd = 0;
+  const maxLossPerTrade = credit - width;
+  for (const t of spreadTrades) {
+    const intrinsic = t.side === 'short'
+      ? Math.min(width, Math.max(0, t.exitPrice - t.shortStrike))
+      : Math.min(width, Math.max(0, t.shortStrike - t.exitPrice));
+    const pnl = credit - intrinsic;
+    netPts += pnl;
+    if (intrinsic === 0) maxCreditCount += 1;
+    if (intrinsic >= width) maxLossCount += 1;
+    if (netPts > peak) peak = netPts;
+    if (peak - netPts > maxDd) maxDd = peak - netPts;
+  }
+  return {
+    count: spreadTrades.length,
+    netPts,
+    maxDd,
+    maxCreditCount,
+    maxLossCount,
+    maxLossPerTrade,
+    worthlessRate: maxCreditCount / spreadTrades.length,
+    maxLossRate: maxLossCount / spreadTrades.length,
+  };
+}
+
 const PERIODS = [
   { id: '3m', label: 'Last 3 months', months: 3 },
   { id: '6m', label: 'Last 6 months', months: 6 },
@@ -123,7 +196,9 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
   const [showAll, setShowAll] = useState(false);
-  const [selected, setSelected] = useState(null); // entryTs of the trade shown on the chart
+  const [selected, setSelected] = useState(null);
+  const [spreadWidth, setSpreadWidth] = useState(100);
+  const [spreadCredit, setSpreadCredit] = useState(30); // entryTs of the trade shown on the chart
 
   useEffect(() => {
     StrategyService.list()
@@ -203,6 +278,11 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
   const lineNames = result?.info?.overlaySummary?.[0]?.lines || 'the trend lines';
   const tradeCols = 6 + (maLabel ? 1 : 0);
   const summary = useMemo(() => (result?.summary ? [...result.summary].sort((a, b) => b.points - a.points) : []), [result]);
+  const stress = useMemo(() => computeStressStats(result?.trades || []), [result]);
+  const spreadRisk = useMemo(
+    () => computeSpreadRisk(result?.trades || [], Number(spreadWidth) || 0, Number(spreadCredit) || 0),
+    [result, spreadWidth, spreadCredit],
+  );
 
   const subtitle = result
     ? `Same engine as live signals · ${fmtDate(Date.parse(result.from))} – ${fmtDate(Date.parse(result.to))}${result.info.windows ? ` · ${result.info.windows} weeks${result.info.skipped.length ? `, ${result.info.skipped.length} skipped` : ''}` : ''}${result.info.setups != null ? ` · ${result.info.setups} crosses` : ''} · ${(result.info.totalMs / 1000).toFixed(1)} s`
@@ -387,6 +467,49 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
               )}
             </section>
           </div>
+
+          {stress && (
+            <section aria-labelledby="stress" className="gb-section">
+              <div className="gb-section-head">
+                <h2 id="stress" className="gb-h2">Stress test &amp; option P&amp;L risk</h2>
+                <span className="gb-muted">Outlier concentration and 1:1 credit-spread payoff at exit</span>
+              </div>
+              <div className="gb-card" style={{ padding: 16 }}>
+                <div className="gb-metrics">
+                  <div><span>Top 1 / Top 3 / Top 5 winners</span><b>{signed(stress.top1)} / {signed(stress.top3)} / {signed(stress.top5)}</b></div>
+                  <div><span>Top 3 / Top 5 share of net</span><b>{stress.top3Share == null ? '—' : pct(stress.top3Share)} / {stress.top5Share == null ? '—' : pct(stress.top5Share)}</b></div>
+                  <div><span>Net ex-Top 3 / ex-Top 5</span><b className={tone(stress.exTop3)}>{signed(stress.exTop3)} / {signed(stress.exTop5)}</b></div>
+                  <div><span>Worst 1 / Worst 3 losers</span><b className="gb-neg">{signed(stress.worst1)} / {signed(stress.worst3)}</b></div>
+                  <div><span>Max loss streak</span><b className="gb-neg">{stress.maxLossStreak} trades ({signed(stress.worstStreakPts)})</b></div>
+                </div>
+                {spreadRisk && (
+                  <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--gb-border, rgba(255,255,255,0.08))' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 10 }}>
+                      <strong style={{ fontSize: 13 }}>Credit spread check (Sell nearest 50 strike)</strong>
+                      <label className="gb-muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        Wing width
+                        <input type="number" min="50" max="500" step="50" value={spreadWidth} onChange={(e) => setSpreadWidth(e.target.value)} style={{ width: 68 }} />
+                      </label>
+                      <label className="gb-muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        Assumed credit
+                        <input type="number" min="5" max="200" step="5" value={spreadCredit} onChange={(e) => setSpreadCredit(e.target.value)} style={{ width: 64 }} />
+                      </label>
+                    </div>
+                    <div className="gb-metrics">
+                      <div><span>Est. spread net</span><b className={tone(spreadRisk.netPts)}>{signed(spreadRisk.netPts)} pts</b></div>
+                      <div><span>Spread max drawdown</span><b className={spreadRisk.maxDd ? 'gb-neg' : ''}>{spreadRisk.maxDd ? signed(-spreadRisk.maxDd) : '0'} pts</b></div>
+                      <div><span>Worthless (full credit)</span><b>{spreadRisk.maxCreditCount}/{spreadRisk.count} ({pct(spreadRisk.worthlessRate)})</b></div>
+                      <div><span>Max-loss hits</span><b className={spreadRisk.maxLossCount ? 'gb-neg' : ''}>{spreadRisk.maxLossCount}/{spreadRisk.count} ({pct(spreadRisk.maxLossRate)})</b></div>
+                      <div><span>Max risk / trade</span><b className="gb-neg">{signed(spreadRisk.maxLossPerTrade)} pts</b></div>
+                    </div>
+                    <p className="gb-muted" style={{ margin: '8px 0 0', fontSize: 12 }}>
+                      Assumes 1:1 GIFT NIFTY = NIFTY at trade exit against <code>shortStrike</code>; mid-week stop exits use intrinsic value at exit rather than live option theta/IV.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           {result.info.skipped.length > 0 && (
             <details className="gb-details">

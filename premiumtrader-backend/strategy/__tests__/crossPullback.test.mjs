@@ -674,3 +674,31 @@ test('weekly-fib on expiry day uses the last completed week, not the week ending
   assert.equal(r.trades[0].entryPrice, 25100);
   assert.equal(r.trades[0].target, 25000); // week 4–10 Mar: H 25200, M 25000; SL 25250 >= H -> Mid
 });
+
+test('skipShortBetweenLines: skips short entries when overlay SMA sits between fast and slow lines', () => {
+  // Build ~180 bars with a bull run then bear pullback so SMA 50 sits between HMA 50 & HMA 130.
+  const candles = [];
+  let t = Date.parse('2026-06-01T09:15:00+05:30');
+  for (let i = 0; i < 180; i += 1) {
+    const close = i < 140 ? 25000 + i * 3 : 25420 - (i - 140) * 6;
+    candles.push({
+      time: new Date(t).toISOString(),
+      open: close,
+      high: close + 25,
+      low: close - 25,
+      close,
+    });
+    t += 15 * 60 * 1000;
+  }
+  const base = runStrategy({ candles, from: '2026-06-01', to: '2026-06-30', config: normalizeConfig({ type: 'hma-cross-pullback' }).config });
+  const filtered = runStrategy({
+    candles,
+    from: '2026-06-01',
+    to: '2026-06-30',
+    config: normalizeConfig({ type: 'hma-cross-pullback', filters: { skipShortBetweenLines: true } }).config,
+  });
+  const skippedShorts = base.trades.filter((tr) => tr.side === 'short' && tr.overlay?.entryPosition === 'between');
+  assert.ok(filtered.trades.every((tr) => !(tr.side === 'short' && tr.kind !== 'flip' && tr.overlay?.entryPosition === 'between')));
+  assert.ok(filtered.trades.length <= base.trades.length);
+  if (skippedShorts.length > 0) assert.ok(filtered.trades.length < base.trades.length);
+});

@@ -85,6 +85,7 @@ export function describeInWords(config, setupCatalogue = []) {
       'The stop is the highest price of the previous stretch (since the previous cross);',
       config.risk?.minStop > 0 ? `entries with stop tighter than ${config.risk.minStop} pts are skipped;` : '',
       config.risk?.maxStop > 0 ? `entries with stop further than ${config.risk.maxStop} pts are skipped;` : '',
+      config.filters?.skipShortBetweenLines ? `short entries when ${lineName(config.overlay?.type || 'sma', config.overlay?.period || 50)} sits between ${f} and ${sl} are skipped;` : '',
       config.exits.targetMode === 'weekly-fib'
         ? 'targets use the prior expiry week H/M/L (Shorts in Mid–High target Mid if SL ≥ High else Low; Longs in Low–Mid require SL ≤ Low for Mid, and in Mid–High target 1.68 Fib).'
         : `the target is ${config.exits.targetR}× the risk.`,

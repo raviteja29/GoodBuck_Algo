@@ -68,6 +68,7 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   // touch points are read from the whole chart (GIFT NIFTY trades ~06:30-02:45).
   session: { start: '09:15', end: '15:30', exitTime: '15:15' },
   risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 0 },
+  filters: { skipShortBetweenLines: false },
   alerts: { touch: true },
   // Analysis only: drawn on the trade chart and recorded on each trade (value at
   // entry / exit). It does NOT affect entries or exits.
@@ -158,6 +159,7 @@ function normalizeCrossPullback(src) {
     holding: src.holding ?? d.holding,
     session: { ...d.session, ...(src.session || {}) },
     risk: { ...d.risk, ...(src.risk || {}) },
+    filters: { ...d.filters, ...(src.filters || {}) },
     alerts: { ...d.alerts, ...(src.alerts || {}) },
     overlay: { ...d.overlay, ...(src.overlay || {}) },
   };
@@ -181,6 +183,7 @@ function normalizeCrossPullback(src) {
     else if (ex <= st || ex > en) err('session.exitTime', 'Intraday close must be within trading hours');
   }
   checkRisk(config, err, true);
+  config.filters.skipShortBetweenLines = !!config.filters.skipShortBetweenLines;
   config.alerts.touch = !!config.alerts.touch;
   return { config, errors };
 }
@@ -249,7 +252,8 @@ export function describeConfig(c) {
     const minTag = c.risk?.minStop > 0 ? ` · min SL ${c.risk.minStop}` : '';
     const maxTag = c.risk?.maxStop > 0 ? ` · max SL ${c.risk.maxStop}` : '';
     const posTag = c.positions === 'both' ? ' · long + short together' : '';
-    return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} cross · ${targetTag}${stopTag}${minTag}${maxTag}${posTag} · ${c.holding}`;
+    const filterTag = c.filters?.skipShortBetweenLines ? ' · skip short between lines' : '';
+    return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} cross · ${targetTag}${stopTag}${minTag}${maxTag}${posTag}${filterTag} · ${c.holding}`;
   }
   return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} · ${c.setups.length} setup${c.setups.length === 1 ? '' : 's'}`;
 }

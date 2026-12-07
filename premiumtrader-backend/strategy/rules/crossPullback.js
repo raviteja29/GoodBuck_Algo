@@ -179,6 +179,25 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   const expiryHold = config.holding === 'expiry';
   const minStop = config.risk?.minStop || 0;
   const maxStop = config.risk?.maxStop || 0;
+  const skipShortBetweenLines = !!config.filters?.skipShortBetweenLines;
+  const overlayType = config.overlay?.type || 'sma';
+  const overlayPeriod = config.overlay?.period || 50;
+  const liveSlow = series
+    ? (i) => (Number.isFinite(slow[i - 1]) ? { a: slow[i - 1], b: 0 } : null)
+    : (i) => liveLineAt(closes, slowType, slowPeriod, i);
+  const liveOverlay = skipShortBetweenLines
+    ? (i) => liveLineAt(closes, overlayType, overlayPeriod, i)
+    : null;
+  const isOverlayBetweenLines = (i, price) => {
+    const f = liveFast(i);
+    const sl = liveSlow(i);
+    const ov = liveOverlay?.(i);
+    if (!f || !sl || !ov) return false;
+    const fVal = round2(f.a + f.b * price);
+    const sVal = round2(sl.a + sl.b * price);
+    const mVal = round2(ov.a + ov.b * price);
+    return mVal >= Math.min(fVal, sVal) && mVal <= Math.max(fVal, sVal);
+  };
   // 'both': one short and one long can be open together, each with its own stop and target
   // (an opposite entry does not close the open trade). 'single': one trade; an opposite entry reverses it.
   const both = config.positions === 'both';
@@ -380,6 +399,10 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
     };
     const enter = (s, fill, kind) => {
       if ((minStop > 0 && Math.abs(fill - s.stop) < minStop) || (maxStop > 0 && Math.abs(fill - s.stop) > maxStop)) {
+        s.dead = true;
+        return;
+      }
+      if (skipShortBetweenLines && s.side === 'short' && isOverlayBetweenLines(i, fill)) {
         s.dead = true;
         return;
       }
