@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import StrategyService, { BacktestService } from '../../services/StrategyService';
 import TradeChart from './TradeChart';
+import SideReport from './SideReport';
 
 const IST = 'Asia/Kolkata';
 const fmtDateTime = (ms) => new Intl.DateTimeFormat('en-IN', { timeZone: IST, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
@@ -362,6 +363,8 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
               <div><span>Max drawdown</span><b className={m.maxDrawdown ? 'gb-neg' : ''}>{m.maxDrawdown ? signed(-m.maxDrawdown) : '0'}</b></div>
             </div>
           </section>
+
+          <SideReport trades={result.trades} risk={result.config?.risk} />
 
           {selectedTrade && (
             <section aria-labelledby="tchart" className="gb-section">

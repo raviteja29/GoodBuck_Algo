@@ -58,6 +58,7 @@
 import { computeTrendSeries, liveLineAt, liveMeetingPrice } from '../indicators.js';
 import { normalizeCandle, parseCandleTime, formatCandleTimestamp } from '../session.js';
 import { expiryDates } from '../../expiries.js';
+import { sideConfig } from '../config.js';
 
 const IST_MS = 330 * 60000;
 const DAY_MS = 86400000;
@@ -165,32 +166,49 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
     .map((c) => ({ ...c, ts: parseCandleTime(c.time).getTime() }))
     .sort((a, b) => a.ts - b.ts);
 
-  const { fastType = 'hma', fastPeriod, slowType = 'hma', slowPeriod } = config.trend;
-  const fast = series?.fast ?? computeTrendSeries(bars, fastType, fastPeriod);
-  const slow = series?.slow ?? computeTrendSeries(bars, slowType, slowPeriod);
+  // Each side has its own settings (sideConfig): lines, target, after-stop mode, re-entry and
+  // min/max stop. Without config.short both sides share one set, so they share the same lines.
   const closes = bars.map((b) => b.close);
-  const liveFast = series?.liveFast
-    ?? (series
-      ? (i) => (Number.isFinite(fast[i - 1]) ? { a: fast[i - 1], b: 0 } : null)
-      : (i) => liveLineAt(closes, fastType, fastPeriod, i));
-  const R = config.exits.targetR;
-  const weeklyFib = config.exits.targetMode === 'weekly-fib';
+  const seriesCache = new Map();
+  const lineSeries = (type, period) => {
+    const k = `${type}:${period}`;
+    if (!seriesCache.has(k)) seriesCache.set(k, computeTrendSeries(bars, type, period));
+    return seriesCache.get(k);
+  };
+  const flatLine = (arr) => (i) => (Number.isFinite(arr[i - 1]) ? { a: arr[i - 1], b: 0 } : null);
+  const S = {};
+  for (const side of ['long', 'short']) {
+    const sc = sideConfig(config, side);
+    const { fastType = 'hma', fastPeriod, slowType = 'hma', slowPeriod } = sc.trend;
+    // Injected lines (tests) apply to both sides unless shorts have their own (series.short).
+    const inj = side === 'short' && series?.short ? series.short : series;
+    const fast = inj?.fast ?? lineSeries(fastType, fastPeriod);
+    const slow = inj?.slow ?? lineSeries(slowType, slowPeriod);
+    S[side] = {
+      ...sc,
+      fast,
+      slow,
+      liveFast: inj?.liveFast ?? (inj ? flatLine(fast) : (i) => liveLineAt(closes, fastType, fastPeriod, i)),
+      liveSlow: inj ? flatLine(slow) : (i) => liveLineAt(closes, slowType, slowPeriod, i),
+      R: sc.exits.targetR,
+      weeklyFib: sc.exits.targetMode === 'weekly-fib',
+      redCandleStop: sc.exits.afterStop === 'red-candle',
+      flipOnStop: sc.exits.afterStop === 'flip',
+      // 'reverse-touch': no reversal while a trade is open; once its stop is hit, the opposite
+      // setup is traded at its HMA 50 touch level (a touch made before the stop counts as the level).
+      reverseOnTouch: sc.exits.afterStop === 'reverse-touch',
+    };
+  }
   const intraday = config.holding === 'intraday';
   const expiryHold = config.holding === 'expiry';
-  const minStop = config.risk?.minStop || 0;
-  const maxStop = config.risk?.maxStop || 0;
-  const skipShortBetweenLines = !!config.filters?.skipShortBetweenLines;
   const overlayType = config.overlay?.type || 'sma';
   const overlayPeriod = config.overlay?.period || 50;
-  const liveSlow = series
-    ? (i) => (Number.isFinite(slow[i - 1]) ? { a: slow[i - 1], b: 0 } : null)
-    : (i) => liveLineAt(closes, slowType, slowPeriod, i);
-  const liveOverlay = skipShortBetweenLines
+  const liveOverlay = (S.long.skipBetweenLines || S.short.skipBetweenLines)
     ? (i) => liveLineAt(closes, overlayType, overlayPeriod, i)
     : null;
-  const isOverlayBetweenLines = (i, price) => {
-    const f = liveFast(i);
-    const sl = liveSlow(i);
+  const isOverlayBetweenLines = (side, i, price) => {
+    const f = S[side].liveFast(i);
+    const sl = S[side].liveSlow(i);
     const ov = liveOverlay?.(i);
     if (!f || !sl || !ov) return false;
     const fVal = round2(f.a + f.b * price);
@@ -202,7 +220,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   // (an opposite entry does not close the open trade). 'single': one trade; an opposite entry reverses it.
   const both = config.positions === 'both';
   const barMs = timeframeMinutes(config.timeframe) * 60000;
-  const weekForBar = (weeklyFib || expiryHold) ? buildWeeklyContext(bars) : () => null;
+  const weekForBar = (S.long.weeklyFib || S.short.weeklyFib || expiryHold) ? buildWeeklyContext(bars) : () => null;
   const startMin = toMinutes(config.session.start);
   const exitMin = toMinutes(config.session.exitTime);
   const fromMs = Date.parse(`${from}T00:00:00+05:30`);
@@ -254,19 +272,16 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   // A bar that gaps past it and never comes back does not fill (no fill at the open).
   const tradesAt = (b, price) => b.low <= price && b.high >= price;
   const beyond = (side, price, stop) => (side === 'short' ? price >= stop : price <= stop);
-  const redCandleStop = config.exits.afterStop === 'red-candle';
-  const flipOnStop = config.exits.afterStop === 'flip';
-  // 'reverse-touch': no reversal while a trade is open; once its stop is hit, the opposite
-  // setup is traded at its HMA 50 touch level (a touch made before the stop counts as the level).
-  const reverseOnTouch = config.exits.afterStop === 'reverse-touch';
-  // Close an open trade at its breached stop and, in 'flip' mode, stop-and-reverse once.
+  // Close an open trade at its breached stop and, in 'flip' mode, stop-and-reverse once
+  // (the stopped side's after-stop mode and target R decide the flip).
   const exitAtStop = (i, exitPrice) => {
     const b = bars[i];
     const { side, entry, entryIndex, setupId, touch, touchTs, touchMarket, isFlip } = pos;
     close(exitPrice, i, 'stop');
     if (armed && armed.id === setupId) armed.dead = true;
-    if (!flipOnStop || isFlip) return;
+    const { flipOnStop, R } = S[side];
     const flipSide = side === 'short' ? 'long' : 'short';
+    if (!flipOnStop || isFlip || !S[flipSide].enabled) return; // a side that is off takes no trades, flips included
     const flipRisk = flipSide === 'long' ? exitPrice - entry : entry - exitPrice;
     if (flipRisk <= 0) return;
     pos = {
@@ -288,7 +303,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   };
   // Red-candle mode: after a stop breach, look for the first candle against the trade.
   const track = (i) => {
-    if (!pos || !redCandleStop) return;
+    if (!pos || !S[pos.side].redCandleStop) return;
     const b = bars[i];
     const short = pos.side === 'short';
     if (!pos.breached && touched(pos.side, b, pos.stop)) {
@@ -311,7 +326,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
     // 1. Manage the open trade(s) - only possible during trading hours.
     const manage = () => {
       let exitedThisBar = false;
-      if (pos && redCandleStop) {
+      if (pos && S[pos.side].redCandleStop) {
         const short = pos.side === 'short';
         const confirmHit = pos.confirm != null && i > pos.confirmIdx && touched(pos.side, b, pos.confirm);
         if (tradingHours) {
@@ -395,14 +410,15 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
     const canTrade = (s) => {
       if (!entryWindow) return false;
       if (both) return !exited[s.side] && !open[s.side];
-      return !exitedThisBar && (!pos || (pos.side !== s.side && !reverseOnTouch && !(redCandleStop && pos.breached)));
+      return !exitedThisBar && (!pos || (pos.side !== s.side && !S[pos.side].reverseOnTouch && !(S[pos.side].redCandleStop && pos.breached)));
     };
     const enter = (s, fill, kind) => {
+      const { minStop, maxStop, skipBetweenLines, weeklyFib, redCandleStop } = S[s.side];
       if ((minStop > 0 && Math.abs(fill - s.stop) < minStop) || (maxStop > 0 && Math.abs(fill - s.stop) > maxStop)) {
         s.dead = true;
         return;
       }
-      if (skipShortBetweenLines && s.side === 'short' && isOverlayBetweenLines(i, fill)) {
+      if (skipBetweenLines && isOverlayBetweenLines(s.side, i, fill)) {
         s.dead = true;
         return;
       }
@@ -443,6 +459,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       // The first touch only counts while the fast line slopes the setup's way,
       // judged on completed candles: down for a short (its value at the last
       // close below the close before), up for a long.
+      const { fast, liveFast, R } = S[side];
       const sloping = i >= 2 && Number.isFinite(fast[i - 1]) && Number.isFinite(fast[i - 2])
         && (side === 'short' ? fast[i - 1] < fast[i - 2] : fast[i - 1] > fast[i - 2]);
       const live = sloping ? liveFast(i) : null;
@@ -473,7 +490,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       if (!trackAll && pending && !pending.dead && touched(pending.side, b, pending.stop)) pending.dead = true;
     }
 
-    if (!justArmed && armed && !armed.dead && canTrade(armed) && (armed.firstPending || config.reentry) && tradesAt(b, armed.touch)) {
+    if (!justArmed && armed && !armed.dead && canTrade(armed) && (armed.firstPending || S[armed.side].reentry) && tradesAt(b, armed.touch)) {
       const kind = armed.firstPending ? 'first' : 'reentry';
       armed.firstPending = false;
       enter(armed, armed.touch, kind);
@@ -483,12 +500,21 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
     if (!trackAll && armed && !armed.dead && touched(armed.side, b, armed.stop)) armed.dead = true;
 
     // 3. Bar close: detect a cross and start a new pending setup (previous armed stays live until touched or stopped).
-    if (i >= 1 && [fast[i], fast[i - 1], slow[i], slow[i - 1]].every(Number.isFinite)) {
-      const bear = fast[i - 1] >= slow[i - 1] && fast[i] < slow[i];
-      const bull = fast[i - 1] <= slow[i - 1] && fast[i] > slow[i];
+    // Shorts start on the short side's lines crossing down, longs on the long side's lines crossing up.
+    const crossed = (side) => {
+      const { fast, slow, enabled } = S[side];
+      if (!enabled || i < 1 || ![fast[i], fast[i - 1], slow[i], slow[i - 1]].every(Number.isFinite)) return false;
+      return side === 'short'
+        ? fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]
+        : fast[i - 1] <= slow[i - 1] && fast[i] > slow[i];
+    };
+    {
+      const bear = crossed('short');
+      const bull = !bear && crossed('long');
       if (bear || bull) {
         // Every cross starts a setup; the slope rule applies at the first touch.
         const side = bear ? 'short' : 'long';
+        const { fast } = S[side];
         const sloped = bear ? fast[i] < fast[i - 1] : fast[i] > fast[i - 1];
         const windowStart = Math.max(lastCross, 0); // whole stretch from the previous cross candle (or the start of data)
         pending = { id: ++seq, side, phase: 'first', stop: swingStop(side, bars, windowStart, i), touch: null, touchTs: null, touchMarket: null, target: null, dead: false, firstPending: false, crossTs: b.ts, slopedAtCross: sloped };
@@ -507,7 +533,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   return {
     trades: trades.filter((t) => t.entryTs >= fromMs && t.entryTs <= toMs),
     setups: setups.filter((s) => s.crossTs >= fromMs && s.crossTs <= toMs).map((s) => ({ ...s, stop: round2(s.stop) })),
-    series: { fast, slow },
+    series: { fast: S.long.fast, slow: S.long.slow, ...(config.short ? { shortFast: S.short.fast, shortSlow: S.short.slow } : {}) },
     bars,
   };
 }

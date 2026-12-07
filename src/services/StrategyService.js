@@ -74,6 +74,24 @@ const lineName = (type, period) => `${String(type || 'hma').toUpperCase()} ${per
 const SIDE_TEXT = { long: 'long', short: 'short' };
 
 /** The config in plain words — shown beside the builder so the rules are never ambiguous. */
+const TARGET_WORDS = (exits) => (exits.targetMode === 'weekly-fib' ? 'weekly Fib target' : `target ${exits.targetR}× the risk`);
+const STOP_WORDS = { exit: 'exit at the stop', 'red-candle': 'red-candle confirm after the stop', flip: 'flip on the stop', 'reverse-touch': 'reverse on the next touch after the stop' };
+
+/** Shorts with their own settings: one sentence listing them. */
+function describeShortSide(config) {
+  const s = config.short;
+  if (!s || config.trade?.short === false) return '';
+  const parts = [
+    `${lineName(s.trend.fastType, s.trend.fastPeriod)} crossing below ${lineName(s.trend.slowType, s.trend.slowPeriod)}`,
+    TARGET_WORDS(s.exits),
+    STOP_WORDS[s.exits.afterStop] || s.exits.afterStop,
+    s.reentry ? 're-entry on' : 'no re-entry',
+    s.risk?.minStop > 0 ? `min SL ${s.risk.minStop}` : '',
+    s.risk?.maxStop > 0 ? `max SL ${s.risk.maxStop}` : '',
+  ].filter(Boolean);
+  return `Shorts use their own settings: ${parts.join(', ')}. Everything above about lines, target, stop and re-entry then applies to longs.`;
+}
+
 export function describeInWords(config, setupCatalogue = []) {
   if (!config) return '';
   if (config.type === 'hma-cross-pullback') {
@@ -100,6 +118,9 @@ export function describeInWords(config, setupCatalogue = []) {
       config.positions === 'both'
         ? 'Longs are the mirror image; a long and a short can be open together, each with its own stop and target.'
         : 'Longs are the mirror image, and an opposite entry closes the open trade and reverses.',
+      config.filters?.skipLongBetweenLines ? `Long entries when ${lineName(config.overlay?.type || 'sma', config.overlay?.period || 50)} sits between ${f} and ${sl} are skipped.` : '',
+      describeShortSide(config),
+      config.trade?.long === false ? 'Longs are switched off: only shorts are traded.' : config.trade?.short === false ? 'Shorts are switched off: only longs are traded (no short flips either).' : '',
       `Touch points come from the whole chart (night session included), but trades are only placed between ${config.session.start} and ${config.session.end || '15:30'}; a touch outside those hours is traded when price returns to it.`,
       config.holding === 'intraday'
         ? `Everything is closed at ${config.session.exitTime}.`

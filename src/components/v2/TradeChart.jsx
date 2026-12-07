@@ -9,7 +9,7 @@ const POSITION_TEXT = { 'above-both': 'above both lines', between: 'between the 
 const px = (v) => (Number.isFinite(v) ? v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—');
 
 // Colours: candles up/down; fast line yellow and slow line white, like the user's own charts.
-const C = { up: '#30D158', down: '#FF453A', fast: '#FFD60A', slow: '#E5E5EA', overlay: '#FF9F0A', stop: '#FF453A', target: '#30D158', touch: '#64D2FF', grid: '#38383A' };
+const C = { up: '#30D158', down: '#FF453A', fast: '#FFD60A', slow: '#E5E5EA', overlay: '#FF9F0A', shortFast: '#FFD60A', shortSlow: '#BF5AF2', stop: '#FF453A', target: '#30D158', touch: '#64D2FF', grid: '#38383A' };
 
 /**
  * Candles around one trade on the TradingView-style chart (drag, zoom, crosshair),
@@ -36,10 +36,14 @@ export default function TradeChart({ backtestId, trade }) {
     { key: 'fast', label: data.labels.fast, color: C.fast },
     { key: 'slow', label: data.labels.slow, color: C.slow },
     ...(data.overlay ? [{ key: 'overlay', label: data.labels.overlay, color: C.overlay, dashed: true }] : []),
+    // Shorts with their own lines (e.g. HMA 200): drawn dashed so they read as the short side's.
+    ...(data.shortFast ? [{ key: 'shortFast', label: data.labels.shortFast, color: C.shortFast, dashed: true }] : []),
+    ...(data.shortSlow ? [{ key: 'shortSlow', label: data.labels.shortSlow, color: C.shortSlow, dashed: true }] : []),
   ] : null), [data]);
 
   const bars = useMemo(() => (data ? data.bars.map((b, i) => ({
     ...b, fast: data.fast[i], slow: data.slow[i], overlay: data.overlay ? data.overlay[i] : null,
+    shortFast: data.shortFast ? data.shortFast[i] : null, shortSlow: data.shortSlow ? data.shortSlow[i] : null,
   })) : null), [data]);
 
   const markers = useMemo(() => {
