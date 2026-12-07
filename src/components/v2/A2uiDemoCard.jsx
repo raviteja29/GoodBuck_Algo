@@ -54,7 +54,7 @@ const ActionBtnImpl = createComponentImplementation(ActionBtnApi, ({ props }) =>
 ));
 
 const goodbuckCatalog = new Catalog('goodbuck:spread-demo/v1', '1.0', [SpreadBriefImpl, ActionBtnImpl]);
-const SURFACE_ID = 'goodbuck-spread-surface';
+const SURFACE_ID = 'goodbuckSpreadSurface';
 
 function buildSpreadModel({ side, spot, width, credit }) {
   const strike = Math.round(spot / 50) * 50;
@@ -92,10 +92,10 @@ function buildMessages(model) {
             maxProfit: { '@path': '/maxProfit' },
             maxRisk: { '@path': '/maxRisk' },
             breakeven: { '@path': '/breakeven' },
-            children: ['flip-btn', 'wing-btn'],
+            children: ['flipBtn', 'wingBtn'],
           },
-          { id: 'flip-btn', component: 'ActionBtn', label: 'Flip Short <-> Long', onPress: { event: { name: 'flipSide' } } },
-          { id: 'wing-btn', component: 'ActionBtn', label: 'Toggle Wing (100 <-> 200)', onPress: { event: { name: 'toggleWing' } } },
+          { id: 'flipBtn', component: 'ActionBtn', label: 'Flip Short <-> Long', onPress: { event: { name: 'flipSide' } } },
+          { id: 'wingBtn', component: 'ActionBtn', label: 'Toggle Wing (100 <-> 200)', onPress: { event: { name: 'toggleWing' } } },
         ],
       },
     },
