@@ -53,7 +53,7 @@ const ActionBtnImpl = createComponentImplementation(ActionBtnApi, ({ props }) =>
   </button>
 ));
 
-const goodbuckCatalog = new Catalog('goodbuck:spread-demo/v1', [SpreadBriefImpl, ActionBtnImpl]);
+const goodbuckCatalog = new Catalog('goodbuck:spread-demo/v1', '1.0', [SpreadBriefImpl, ActionBtnImpl]);
 const SURFACE_ID = 'goodbuck-spread-surface';
 
 function buildSpreadModel({ side, spot, width, credit }) {
