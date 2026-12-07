@@ -11,6 +11,15 @@ const setIn = (obj, path, value) => {
   cur[keys[keys.length - 1]] = value;
   return next;
 };
+const getIn = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+const STOP_LABELS = { exit: 'Exit at stop', 'red-candle': 'Red-candle confirm', flip: 'Flip on stop', 'reverse-touch': 'Reverse on next touch' };
+const stopHint = (mode) => (mode === 'red-candle'
+  ? 'Hold; exit only if price passes the high of the first red candle after the breach (low of the first green candle for longs). Otherwise run to target. The setup ends at the breach.'
+  : mode === 'flip'
+    ? 'Exit at the stop and immediately flip once into the breakout direction with stop at the original entry and target = targetR × risk.'
+    : mode === 'reverse-touch'
+      ? 'Exit at the stop. No reversal while a trade is open; after the stop, take the opposite trade when the fast line has crossed the slow line and price touches the fast line (a touch made before the stop counts as the level).'
+      : 'Exit at the stop; the setup ends.');
 const dateTime = (ms) =>
   new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
 
@@ -246,6 +255,110 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
     setErrors({});
   };
 
+  const ownShort = !isLevel && !!config.short;
+  const sideTag = (side) => (ownShort ? ` · ${side}` : '');
+  const num = (v) => (v === '' ? '' : Number(v));
+  // Rows shared by the long (shared) settings and the short side's own settings; `base` is '' or 'short.'.
+  const trendRows = (base) => [['fast', 'Fast line', 500], ['slow', 'Slow line', 1000]].map(([which, label, max]) => {
+    const id = `sb-${base.replace('.', '-')}${which}`;
+    return (
+      <Row key={which} label={label} error={errors[`${base}trend.${which}Type`] || errors[`${base}trend.${which}Period`]} htmlFor={id}>
+        <div className="gb-trend-line">
+          <div role="radiogroup" aria-label={`${label} indicator`} className="gb-segmented">
+            {(meta.indicators || ['hma', 'sma']).map((type) => (
+              <button key={type} type="button" role="radio" aria-checked={getIn(config, `${base}trend.${which}Type`) === type} onClick={() => update(`${base}trend.${which}Type`, type)}>
+                {type.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          <input id={id} type="number" min="2" max={max} step="1" aria-label={`${label} period`} value={getIn(config, `${base}trend.${which}Period`)} onChange={(e) => update(`${base}trend.${which}Period`, num(e.target.value))} />
+        </div>
+      </Row>
+    );
+  });
+  const reentryRow = (base) => (
+    <SwitchRow
+      id={`sb-${base.replace('.', '-')}reentry`}
+      label="Re-enter at the touch point"
+      hint="After a target exit, trade again each time price returns to the first touch price — until the stop is breached or the next cross"
+      checked={!!getIn(config, `${base}reentry`)}
+      onChange={(v) => update(`${base}reentry`, v)}
+    />
+  );
+  const targetRow = (base) => {
+    const mode = getIn(config, `${base}exits.targetMode`) || 'r';
+    const id = `sb-${base.replace('.', '-')}target`;
+    return (
+      <Row
+        label="Target"
+        hint={mode === 'weekly-fib'
+          ? 'Prior expiry week H/M/L targets (Short: Mid if SL ≥ High else Low, ignores < Mid or > High; Long: Mid if SL ≤ Low, else 1.68 Fib in Mid–High, ignores < Low or > High).'
+          : 'Multiple of the risk (touch point to stop)'}
+        error={errors[`${base}exits.targetMode`] || errors[`${base}exits.targetR`]}
+        htmlFor={id}
+      >
+        <div className="gb-trend-line">
+          <div role="radiogroup" aria-label="Target mode" className="gb-segmented">
+            {(meta.targetModes || ['r', 'weekly-fib']).map((tm) => (
+              <button key={tm} type="button" role="radio" aria-checked={mode === tm} onClick={() => update(`${base}exits.targetMode`, tm)}>
+                {tm === 'weekly-fib' ? 'Weekly Fib' : 'R multiple'}
+              </button>
+            ))}
+          </div>
+          {mode === 'r' && (
+            <span className="gb-trend-line">
+              <input id={id} type="number" min="0.5" max="20" step="0.5" value={getIn(config, `${base}exits.targetR`)} onChange={(e) => update(`${base}exits.targetR`, num(e.target.value))} />
+              <span className="gb-row-value">× risk</span>
+            </span>
+          )}
+        </div>
+      </Row>
+    );
+  };
+  const stopRow = (base) => {
+    const mode = getIn(config, `${base}exits.afterStop`) || 'exit';
+    return (
+      <Row label="When the stop is hit" hint={stopHint(mode)} error={errors[`${base}exits.afterStop`]}>
+        <div role="radiogroup" aria-label="When the stop is hit" className="gb-segmented">
+          {(meta.stopModes || ['exit', 'red-candle', 'flip', 'reverse-touch']).map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={mode === m} onClick={() => update(`${base}exits.afterStop`, m)}>
+              {STOP_LABELS[m] || m}
+            </button>
+          ))}
+        </div>
+      </Row>
+    );
+  };
+  const stopLimitRows = (base) => [['minStop', 'Min stop distance', 'Skip entries whose SL is tighter than this (0 = no filter)', 2000], ['maxStop', 'Max stop distance', 'Skip entries whose SL is further than this (0 = no limit)', 5000]].map(([k, label, hint, max]) => {
+    const id = `sb-${base.replace('.', '-')}${k}`;
+    return (
+      <Row key={k} label={`${label}${base ? '' : sideTag('long')}`} hint={hint} error={errors[`${base}risk.${k}`]} htmlFor={id}>
+        <span className="gb-trend-line">
+          <input id={id} type="number" min="0" max={max} step="10" value={getIn(config, `${base}risk.${k}`) ?? 0} onChange={(e) => update(`${base}risk.${k}`, num(e.target.value))} />
+          <span className="gb-row-value">pts</span>
+        </span>
+      </Row>
+    );
+  });
+  const ma = `${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50}`;
+  const shortTrend = (ownShort ? config.short.trend : config.trend) || {};
+  const skipShortRow = !isLevel && (
+    <SwitchRow
+      id="sb-skip-short-between"
+      label={`Skip Short when ${ma} is between lines`}
+      hint={`Skips short entries when ${ma} sits between ${(shortTrend.fastType || 'hma').toUpperCase()} ${shortTrend.fastPeriod} and ${(shortTrend.slowType || 'hma').toUpperCase()} ${shortTrend.slowPeriod} at the entry price`}
+      checked={!!config.filters?.skipShortBetweenLines}
+      onChange={(v) => update('filters.skipShortBetweenLines', v)}
+    />
+  );
+  const setOwnShort = (own) => {
+    if (own === ownShort) return;
+    update('short', own
+      ? { trend: clone(config.trend), exits: clone(config.exits), reentry: !!config.reentry, risk: { minStop: config.risk.minStop ?? 0, maxStop: config.risk.maxStop ?? 0 } }
+      : null);
+  };
+  const trade = config.trade || { long: true, short: true };
+
   return (
     <>
       <div>
@@ -290,6 +403,39 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
             </div>
           </section>
 
+          {!isLevel && (
+          <section className="gb-form-group">
+            <h2>Long &amp; short</h2>
+            <div className="gb-rows">
+              <SwitchRow id="sb-trade-long" label="Trade longs" checked={trade.long !== false} onChange={(v) => update('trade', { ...trade, long: v })} />
+              <SwitchRow id="sb-trade-short" label="Trade shorts" checked={trade.short !== false} onChange={(v) => update('trade', { ...trade, short: v })} />
+              {errors.trade && <p className="gb-row-error" role="alert">{errors.trade}</p>}
+              <Row label="Short settings" hint={ownShort ? 'Shorts use the Short side section below; the other sections apply to longs.' : 'Shorts use the same lines, target, stop rules and re-entry as longs.'}>
+                <div role="radiogroup" aria-label="Short settings" className="gb-segmented">
+                  <button type="button" role="radio" aria-checked={!ownShort} onClick={() => setOwnShort(false)}>Same as long</button>
+                  <button type="button" role="radio" aria-checked={ownShort} onClick={() => setOwnShort(true)}>Own settings</button>
+                </div>
+              </Row>
+            </div>
+            <p>A side that is off takes no trades at all, flips included.</p>
+          </section>
+          )}
+
+          {ownShort && (
+          <section className="gb-form-group">
+            <h2>Short side</h2>
+            <div className="gb-rows">
+              {trendRows('short.')}
+              {reentryRow('short.')}
+              {skipShortRow}
+              {targetRow('short.')}
+              {stopRow('short.')}
+              {stopLimitRows('short.')}
+            </div>
+            <p>Shorts start when the short fast line, sloping down, crosses below the short slow line. Holding, trading hours, positions and lots are shared.</p>
+          </section>
+          )}
+
           {isLevel && (
           <section className="gb-form-group">
             <h2>Levels</h2>
@@ -302,31 +448,9 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
           )}
 
           <section className="gb-form-group">
-            <h2>{isLevel ? 'Trend filter' : 'Trend lines'}</h2>
+            <h2>{isLevel ? 'Trend filter' : `Trend lines${sideTag('long')}`}</h2>
             <div className="gb-rows">
-              {[['fast', 'Fast line', 500], ['slow', 'Slow line', 1000]].map(([which, label, max]) => (
-                <Row key={which} label={label} error={errors[`trend.${which}Type`] || errors[`trend.${which}Period`]} htmlFor={`sb-${which}`}>
-                  <div className="gb-trend-line">
-                    <div role="radiogroup" aria-label={`${label} indicator`} className="gb-segmented">
-                      {(meta.indicators || ['hma', 'sma']).map((type) => (
-                        <button key={type} type="button" role="radio" aria-checked={config.trend[`${which}Type`] === type} onClick={() => update(`trend.${which}Type`, type)}>
-                          {type.toUpperCase()}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      id={`sb-${which}`}
-                      type="number"
-                      min="2"
-                      max={max}
-                      step="1"
-                      aria-label={`${label} period`}
-                      value={config.trend[`${which}Period`]}
-                      onChange={(e) => update(`trend.${which}Period`, e.target.value === '' ? '' : Number(e.target.value))}
-                    />
-                  </div>
-                </Row>
-              ))}
+              {trendRows('')}
               {isLevel && <Row label="Go long when"><span className="gb-row-value">Both lines rising</span></Row>}
             </div>
             <p>{isLevel ? 'HMA reacts faster; SMA is smoother. Otherwise the touch is taken short.' : 'HMA reacts faster; SMA is smoother. The fast line crossing the slow one starts a setup.'}</p>
@@ -334,25 +458,20 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
 
           {!isLevel && (
           <section className="gb-form-group">
-            <h2>Entries</h2>
+            <h2>Entries{sideTag('long')}</h2>
             <div className="gb-rows">
               <Row label="Setup"><span className="gb-row-value">Fast line, sloping that way, crosses the slow line</span></Row>
               <Row label="First entry" hint="Line value at the last completed bar, so alerts and backtests match">
                 <span className="gb-row-value">The moment price touches the fast line</span>
               </Row>
+              {reentryRow('')}
+              {!ownShort && skipShortRow}
               <SwitchRow
-                id="sb-reentry"
-                label="Re-enter at the touch point"
-                hint="After a target exit, trade again each time price returns to the first touch price — until the stop is breached or the next cross"
-                checked={config.reentry}
-                onChange={(v) => update('reentry', v)}
-              />
-              <SwitchRow
-                id="sb-skip-short-between"
-                label={`Skip Short when ${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50} is between lines`}
-                hint={`Skips short entries when ${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50} sits between ${config.trend.fastType.toUpperCase()} ${config.trend.fastPeriod} and ${config.trend.slowType.toUpperCase()} ${config.trend.slowPeriod} at the entry price`}
-                checked={!!config.filters?.skipShortBetweenLines}
-                onChange={(v) => update('filters.skipShortBetweenLines', v)}
+                id="sb-skip-long-between"
+                label={`Skip Long when ${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50} is between lines`}
+                hint={`Skips long entries when ${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50} sits between the long side's fast and slow lines at the entry price`}
+                checked={!!config.filters?.skipLongBetweenLines}
+                onChange={(v) => update('filters.skipLongBetweenLines', v)}
               />
               <Row label="Opposite signal"><span className="gb-row-value">Closes the open trade and reverses</span></Row>
             </div>
@@ -361,54 +480,13 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
 
           {!isLevel && (
           <section className="gb-form-group">
-            <h2>Exits</h2>
+            <h2>Exits{sideTag('long')}</h2>
             <div className="gb-rows">
               <Row label="Stop loss" hint="Highest high (short) / lowest low (long) while both lines moved the other way since the previous cross">
                 <span className="gb-row-value">Swing of the previous trend</span>
               </Row>
-              <Row
-                label="Target"
-                hint={config.exits.targetMode === 'weekly-fib'
-                  ? 'Prior expiry week H/M/L targets (Short: Mid if SL ≥ High else Low, ignores < Mid or > High; Long: Mid if SL ≤ Low, else 1.68 Fib in Mid–High, ignores < Low or > High).'
-                  : 'Multiple of the risk (touch point to stop)'}
-                error={errors['exits.targetMode'] || errors['exits.targetR']}
-                htmlFor="sb-target"
-              >
-                <div className="gb-trend-line">
-                  <div role="radiogroup" aria-label="Target mode" className="gb-segmented">
-                    {(meta.targetModes || ['r', 'weekly-fib']).map((tm) => (
-                      <button key={tm} type="button" role="radio" aria-checked={(config.exits.targetMode || 'r') === tm} onClick={() => update('exits.targetMode', tm)}>
-                        {tm === 'weekly-fib' ? 'Weekly Fib' : 'R multiple'}
-                      </button>
-                    ))}
-                  </div>
-                  {(config.exits.targetMode || 'r') === 'r' && (
-                    <span className="gb-trend-line">
-                      <input id="sb-target" type="number" min="0.5" max="20" step="0.5" value={config.exits.targetR} onChange={(e) => update('exits.targetR', e.target.value === '' ? '' : Number(e.target.value))} />
-                      <span className="gb-row-value">× risk</span>
-                    </span>
-                  )}
-                </div>
-              </Row>
-              <Row
-                label="When the stop is hit"
-                hint={config.exits.afterStop === 'red-candle'
-                  ? 'Hold; exit only if price passes the high of the first red candle after the breach (low of the first green candle for longs). Otherwise run to target. The setup ends at the breach.'
-                  : config.exits.afterStop === 'flip'
-                    ? 'Exit at the stop and immediately flip once into the breakout direction with stop at the original entry and target = targetR × risk.'
-                    : config.exits.afterStop === 'reverse-touch'
-                      ? 'Exit at the stop. No reversal while a trade is open; after the stop, take the opposite trade when HMA 50 has crossed HMA 130 and price touches HMA 50 (a touch made before the stop counts as the level).'
-                      : 'Exit at the stop; the setup ends.'}
-                error={errors['exits.afterStop']}
-              >
-                <div role="radiogroup" aria-label="When the stop is hit" className="gb-segmented">
-                  {(meta.stopModes || ['exit', 'red-candle', 'flip', 'reverse-touch']).map((m) => (
-                    <button key={m} type="button" role="radio" aria-checked={(config.exits.afterStop || 'exit') === m} onClick={() => update('exits.afterStop', m)}>
-                      {{ exit: 'Exit at stop', 'red-candle': 'Red-candle confirm', flip: 'Flip on stop', 'reverse-touch': 'Reverse on next touch' }[m] || m}
-                    </button>
-                  ))}
-                </div>
-              </Row>
+              {targetRow('')}
+              {stopRow('')}
               <Row
                 label="Positions"
                 hint={config.positions === 'both' ? 'One short and one long can be open together, each with its own stop and target.' : 'One trade at a time; an opposite entry closes it and reverses.'}
@@ -527,22 +605,7 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
               <Row label="Lot size" hint="Units per lot, used to turn points into ₹" error={errors['risk.lotSize']} htmlFor="sb-lotsize">
                 <input id="sb-lotsize" type="number" min="1" step="1" value={config.risk.lotSize} onChange={(e) => update('risk.lotSize', e.target.value === '' ? '' : Number(e.target.value))} />
               </Row>
-              {!isLevel && (
-                <Row label="Min stop distance" hint="Skip entries whose SL is tighter than this (0 = no filter)" error={errors['risk.minStop']} htmlFor="sb-minstop">
-                  <span className="gb-trend-line">
-                    <input id="sb-minstop" type="number" min="0" max="2000" step="10" value={config.risk.minStop ?? 0} onChange={(e) => update('risk.minStop', e.target.value === '' ? '' : Number(e.target.value))} />
-                    <span className="gb-row-value">pts</span>
-                  </span>
-                </Row>
-              )}
-              {!isLevel && (
-                <Row label="Max stop distance" hint="Skip entries whose SL is further than this (0 = no limit)" error={errors['risk.maxStop']} htmlFor="sb-maxstop">
-                  <span className="gb-trend-line">
-                    <input id="sb-maxstop" type="number" min="0" max="5000" step="10" value={config.risk.maxStop ?? 0} onChange={(e) => update('risk.maxStop', e.target.value === '' ? '' : Number(e.target.value))} />
-                    <span className="gb-row-value">pts</span>
-                  </span>
-                </Row>
-              )}
+              {!isLevel && stopLimitRows('')}
             </div>
           </section>
 

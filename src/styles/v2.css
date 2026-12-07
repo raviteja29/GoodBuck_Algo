@@ -242,6 +242,16 @@
 .gb-tooltip.left { transform: translateX(calc(-100% - 24px)); }
 .gb-chart-x { display: flex; justify-content: space-between; padding-left: 62px; font-size: 12px; color: var(--gb-text-3); }
 .gb-chart-empty { height: 120px; display: grid; place-items: center; color: var(--gb-text-2); }
+/* Long · Short · Combined chart: legend, direct end labels (room kept on the right), multi-line tooltip. */
+.gb-side-legend { display: flex; gap: 16px; padding-left: 62px; font-size: 13px; color: var(--gb-text-2); }
+.gb-side-legend span, .gb-side-ends span, .gb-side-tip { display: inline-flex; align-items: center; gap: 6px; }
+.gb-side-legend i, .gb-side-ends i, .gb-side-tip i, .gb-side-swatch { display: inline-block; width: 10px; height: 3px; border-radius: 2px; flex: none; }
+.gb-side-swatch { margin-right: 8px; vertical-align: middle; }
+.gb-side-plot .gb-chart-area { margin-right: 120px; }
+.gb-side-ends { position: absolute; top: 0; bottom: 0; left: 100%; width: 120px; pointer-events: none; }
+.gb-side-ends span { position: absolute; left: 8px; transform: translateY(-50%); font-size: 12px; color: var(--gb-text-2); white-space: nowrap; }
+.gb-tooltip .gb-side-tip b { font-size: 13px; }
+.gb-side-plot ~ .gb-chart-x { padding-right: 120px; }
 
 .gb-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); row-gap: 16px; border-top: 1px solid var(--gb-separator); padding-top: 20px; }
 .gb-metrics > div { display: flex; flex-direction: column; gap: 4px; }

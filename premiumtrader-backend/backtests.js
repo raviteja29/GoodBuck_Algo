@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { runStrategy } from './strategy/backtest.js';
 import { buildWeeklyWindows, addDays, toInputDate } from './strategy/session.js';
 import { trendWarmup, computeTrendSeries } from './strategy/indicators.js';
-import { describeTrend, INDICATOR_LABEL } from './strategy/config.js';
+import { describeTrend, INDICATOR_LABEL, normalizeConfig } from './strategy/config.js';
 import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { getStrategy, requireSession } from './strategies.js';
 
@@ -28,8 +28,8 @@ const BARS_PER_DAY = { minute: 375, '3minute': 125, '5minute': 75, '10minute': 3
  * browser backtest, which warmed up from 2017.
  */
 export function warmupDays(config) {
-  const { fastType = 'hma', fastPeriod, slowType = 'hma', slowPeriod } = config.trend;
-  const bars = Math.max(trendWarmup(fastType, fastPeriod), trendWarmup(slowType, slowPeriod)) + 2;
+  const trends = [config.trend, ...(config.short?.trend ? [config.short.trend] : [])];
+  const bars = Math.max(...trends.flatMap((t) => [trendWarmup(t.fastType || 'hma', t.fastPeriod), trendWarmup(t.slowType || 'hma', t.slowPeriod)])) + 2;
   const tradingDays = Math.ceil(bars / (BARS_PER_DAY[config.timeframe] || 25));
   return Math.max(30, Math.ceil(tradingDays * 7 / 5) + 10);
 }
@@ -135,7 +135,8 @@ function rowToBacktest(r) {
     strategyName: params.strategyName,
     from: params.from,
     to: params.to,
-    config: params.config,
+    // Normalized, so configs saved before a field existed compare equal to the strategy's.
+    config: params.config ? normalizeConfig(params.config).config : params.config,
     status: r.status,
     error: r.error,
     metrics: parse(r.metrics),
@@ -194,6 +195,11 @@ export function chartWindow(db, backtest, { at = null, before = 120, after = 80 
   const fast = computeTrendSeries(candles, fastType, fastPeriod);
   const slow = computeTrendSeries(candles, slowType, slowPeriod);
   const overlay = config.overlay?.enabled ? computeTrendSeries(candles, config.overlay.type, config.overlay.period) : null;
+  // Shorts with their own lines: draw those too (only the ones that differ from the long lines).
+  const st = config.short?.trend;
+  const sameLine = (aT, aP, bT, bP) => (aT || 'hma') === (bT || 'hma') && aP === bP;
+  const shortFast = st && !sameLine(st.fastType, st.fastPeriod, fastType, fastPeriod) ? computeTrendSeries(candles, st.fastType || 'hma', st.fastPeriod) : null;
+  const shortSlow = st && !sameLine(st.slowType, st.slowPeriod, slowType, slowPeriod) ? computeTrendSeries(candles, st.slowType || 'hma', st.slowPeriod) : null;
   const target = at ?? backtest.trades.at(-1)?.entryTs ?? candles.at(-1).time;
   let idx = candles.findIndex((c) => c.time >= target);
   if (idx < 0) idx = candles.length - 1;
@@ -206,7 +212,16 @@ export function chartWindow(db, backtest, { at = null, before = 120, after = 80 
     fast: fast.slice(lo, hi).map(r2),
     slow: slow.slice(lo, hi).map(r2),
     overlay: overlay ? overlay.slice(lo, hi).map(r2) : null,
-    labels: { overlay: overlay ? `${INDICATOR_LABEL[config.overlay.type]} ${config.overlay.period}` : null, fast: `${INDICATOR_LABEL[fastType]} ${fastPeriod}`, slow: `${INDICATOR_LABEL[slowType]} ${slowPeriod}`, trend: describeTrend(config.trend) },
+    shortFast: shortFast ? shortFast.slice(lo, hi).map(r2) : null,
+    shortSlow: shortSlow ? shortSlow.slice(lo, hi).map(r2) : null,
+    labels: {
+      overlay: overlay ? `${INDICATOR_LABEL[config.overlay.type]} ${config.overlay.period}` : null,
+      fast: `${INDICATOR_LABEL[fastType]} ${fastPeriod}`,
+      slow: `${INDICATOR_LABEL[slowType]} ${slowPeriod}`,
+      shortFast: shortFast ? `${INDICATOR_LABEL[st.fastType || 'hma']} ${st.fastPeriod} (short)` : null,
+      shortSlow: shortSlow ? `${INDICATOR_LABEL[st.slowType || 'hma']} ${st.slowPeriod} (short)` : null,
+      trend: describeTrend(config.trend),
+    },
     trades: backtest.trades
       .filter((t) => t.exitTs >= t0 && t.entryTs <= t1)
       .map((t) => ({ entryTs: t.entryTs, exitTs: t.exitTs, side: t.side, entryPrice: t.entryPrice, exitPrice: t.exitPrice, exitReason: t.exitReason, stop: t.stop ?? null, target: t.target ?? null, touchPoint: t.touchPoint ?? null, touchTs: t.touchTs ?? null, touchMarket: t.touchMarket ?? null, overlay: t.overlay ?? null, setupName: t.setupName, points: t.points })),

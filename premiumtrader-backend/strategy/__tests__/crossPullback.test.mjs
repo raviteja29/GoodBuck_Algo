@@ -702,3 +702,51 @@ test('skipShortBetweenLines: skips short entries when overlay SMA sits between f
   assert.ok(filtered.trades.length <= base.trades.length);
   if (skippedShorts.length > 0) assert.ok(filtered.trades.length < base.trades.length);
 });
+
+// ---- Separate long / short settings ----
+
+test('short side settings: own target R, re-entry and max stop; longs keep the shared settings', () => {
+  const r = run(SHORT, cfg({ short: { exits: { targetR: 1 }, reentry: false } }));
+  assert.deepEqual(r.trades.map(brief), [['short-first', 102, 74, 'target']]); // 102 - 1 x 28, no re-entry
+  assert.equal(run(SHORT, cfg({ short: { risk: { maxStop: 20 } } })).trades.length, 0); // risk 28 > 20
+  assert.equal(run(SHORT, cfg({ risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 20 }, short: { risk: { maxStop: 0 } } })).trades.length, 2);
+  // The long in this scenario still uses the shared 2R target.
+  const both = run(BULL_AFTER_SHORT, cfg({ short: { exits: { targetR: 1 } } }));
+  const long = both.trades.find((t) => t.side === 'long');
+  assert.equal(long.target, 101 + 2 * (101 - long.stop));
+});
+
+test('short side lines: shorts start only on their own cross, longs on theirs', () => {
+  const { candles, series } = scenario(BULL_AFTER_SHORT);
+  series.short = { fast: series.fast, slow: series.fast.map(() => 200) }; // short fast never crosses its slow line
+  const config = cfg({ short: { trend: { fastType: 'hma', fastPeriod: 50, slowType: 'hma', slowPeriod: 200 } } });
+  const r = runCrossPullback({ candles, from: '2026-01-01', to: '2026-12-31', config, series });
+  assert.deepEqual(r.trades.map(brief), [['long-first', 101, 97, 'end of test']]);
+  assert.ok(r.series.shortSlow, 'short lines are returned when they differ');
+});
+
+test('trade sides: a side that is off takes no trades, flips included', () => {
+  assert.equal(run(SHORT, cfg({ trade: { long: true, short: false } })).trades.length, 0);
+  assert.deepEqual(run(BULL_AFTER_SHORT, cfg({ trade: { long: true, short: false } })).trades.map(brief), [['long-first', 101, 97, 'end of test']]);
+  assert.deepEqual(run(BULL_AFTER_SHORT, cfg({ trade: { long: false, short: true } })).trades.map(brief), [['short-first', 102, 97, 'end of test']]);
+  const rows = [...upToReentry, [105, 131, 105, 125, 94, 104], [125, 190, 124, 188, 95, 104]];
+  assert.deepEqual(run(rows, cfg({ exits: { targetR: 2, afterStop: 'flip' }, trade: { long: false, short: true } })).trades.map(brief), [
+    ['short-first', 102, 46, 'target'],
+    ['short-reentry', 102, 130, 'stop'], // no long flip: longs are off
+  ]);
+});
+
+test('config: per-side validation, defaults and summary', () => {
+  const d = cfg();
+  assert.deepEqual(d.trade, { long: true, short: true });
+  assert.equal(d.short, null);
+  assert.equal(d.filters.skipLongBetweenLines, false);
+  const bad = normalizeConfig({ ...DEFAULT_CROSS_CONFIG, short: { trend: { slowPeriod: 1 } }, trade: { long: false, short: false } }).errors.map((e) => e.field);
+  assert.ok(bad.includes('short.trend.slowPeriod'));
+  assert.ok(bad.includes('trade'));
+  const c = cfg({ short: { trend: { fastType: 'hma', fastPeriod: 50, slowType: 'hma', slowPeriod: 200 }, exits: { targetR: 1 } } });
+  assert.deepEqual(c.short.risk, { minStop: 0, maxStop: 0 });
+  assert.equal(c.short.exits.afterStop, 'exit');
+  assert.equal(describeConfig(c), 'GIFTNIFTY · 15m · long HMA 50/130 cross · 2R · short HMA 50/200 cross · 1R · overnight');
+  assert.equal(describeConfig(cfg({ trade: { long: true, short: false } })), 'GIFTNIFTY · 15m · HMA 50/130 cross · 2R · longs only · overnight');
+});

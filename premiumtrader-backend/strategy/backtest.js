@@ -13,7 +13,7 @@ import {
   buildWeeklyWindows, formatCandleTimestamp, getCandleSessionMinutes,
   normalizeCandle, parseCandleTime, toInputDate, addDays,
 } from './session.js';
-import { DEFAULT_CONFIG, INDICATOR_LABEL, toMinutes } from './config.js';
+import { DEFAULT_CONFIG, INDICATOR_LABEL, toMinutes, sideConfig } from './config.js';
 import { runCrossPullback } from './rules/crossPullback.js';
 
 // Windows are built from local calendar dates (buildWeeklyWindows), so key them
@@ -157,8 +157,9 @@ export function runStrategy({ candles, from, to, config }) {
     result = runBacktest({ candles, from, to, config });
   }
   if (config.overlay?.enabled) {
-    annotateWithOverlay(result.trades, candles, config.overlay, config.trend);
-    result.overlaySummary = buildOverlaySummary(result.trades, config.overlay, config.trend);
+    const trendFor = (side) => sideConfig(config, side).trend; // each side measured against its own lines
+    annotateWithOverlay(result.trades, candles, config.overlay, trendFor);
+    result.overlaySummary = buildOverlaySummary(result.trades, config.overlay, trendFor);
   }
   return result;
 }
@@ -201,8 +202,9 @@ export function annotateWithOverlay(trades, candles, overlay, trend = null) {
     const atTouch = liveAt(t.touchTs, touchPrice);
     const atEntry = liveAt(t.entryTs, t.entryPrice);
     const atExit = liveAt(t.exitTs, t.exitPrice);
-    const fastAtEntry = trend ? lineAt(trend.fastType || 'hma', trend.fastPeriod, t.entryTs, t.entryPrice) : null;
-    const slowAtEntry = trend ? lineAt(trend.slowType || 'hma', trend.slowPeriod, t.entryTs, t.entryPrice) : null;
+    const tr = typeof trend === 'function' ? trend(t.side) : trend;
+    const fastAtEntry = tr ? lineAt(tr.fastType || 'hma', tr.fastPeriod, t.entryTs, t.entryPrice) : null;
+    const slowAtEntry = tr ? lineAt(tr.slowType || 'hma', tr.slowPeriod, t.entryTs, t.entryPrice) : null;
     t.overlay = {
       label: overlayLabel(overlay),
       atTouch,
@@ -228,9 +230,11 @@ const POSITION_ORDER = { 'above-both': 0, between: 1, 'below-both': 2 };
  */
 export function buildOverlaySummary(trades, overlay, trend = null) {
   const label = overlayLabel(overlay);
-  const lines = trend ? `${INDICATOR_LABEL[trend.fastType || 'hma']} ${trend.fastPeriod} & ${trend.slowPeriod}` : null;
+  const linesOf = (tr) => (tr ? `${INDICATOR_LABEL[tr.fastType || 'hma']} ${tr.fastPeriod} & ${tr.slowPeriod}` : null);
+  const linesFor = (side) => linesOf(typeof trend === 'function' ? trend(side) : trend);
   const groups = new Map();
   for (const t of trades) {
+    const lines = linesFor(t.side);
     const pos = t.overlay?.entryPosition;
     let key, where, name;
     if (pos) {
@@ -243,12 +247,12 @@ export function buildOverlaySummary(trades, overlay, trend = null) {
       key = `${t.side}-${where}`;
       name = `${t.side === 'short' ? 'Short' : 'Long'} · entry ${v >= 0 ? 'above' : 'below'} ${label}`;
     }
-    if (!groups.has(key)) groups.set(key, { key, side: t.side, where, name, trades: [] });
+    if (!groups.has(key)) groups.set(key, { key, side: t.side, where, name, lines, trades: [] });
     groups.get(key).trades.push(t);
   }
   return [...groups.values()].map(({ trades: ts, ...g }) => {
     const m = buildMetrics(ts);
-    return { ...g, label, lines, by: 'position', trades: m.trades, winRate: m.winRate, points: m.points, avgPoints: m.trades ? m.points / m.trades : 0 };
+    return { ...g, label, by: 'position', trades: m.trades, winRate: m.winRate, points: m.points, avgPoints: m.trades ? m.points / m.trades : 0 };
   }).sort((x, y) => (x.side === y.side ? (POSITION_ORDER[x.where] ?? 9) - (POSITION_ORDER[y.where] ?? 9) : (x.side === 'short' ? -1 : 1)));
 }
 
