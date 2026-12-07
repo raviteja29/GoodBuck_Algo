@@ -13,6 +13,8 @@
     "test": "node --disable-warning=ExperimentalWarning --test 'premiumtrader-backend/db/__tests__/*.test.mjs' 'premiumtrader-backend/strategy/__tests__/config.test.mjs' 'premiumtrader-backend/strategy/__tests__/crossPullback.test.mjs' && node premiumtrader-backend/strategy/__tests__/equivalence.test.mjs && node premiumtrader-backend/strategy/__tests__/trade-equivalence.test.mjs"
   },
   "dependencies": {
+    "@a2ui/react": "^0.17.0",
+    "@a2ui/web_core": "^0.17.0",
     "@heroicons/react": "^2.2.0",
     "lightweight-charts": "^5.0.9",
     "lucide-react": "^0.544.0",

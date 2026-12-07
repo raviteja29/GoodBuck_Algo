@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import StrategyService, { BacktestService } from '../../services/StrategyService';
 import TradeChart from './TradeChart';
+import A2uiDemoCard from './A2uiDemoCard';
 
 const IST = 'Asia/Kolkata';
 const fmtDateTime = (ms) => new Intl.DateTimeFormat('en-IN', { timeZone: IST, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
@@ -521,6 +522,8 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
           )}
         </>
       )}
+
+      <A2uiDemoCard trade={selectedTrade} />
 
       {history.length > 0 && (
         <section aria-labelledby="runs" className="gb-section">
