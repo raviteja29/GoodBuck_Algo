@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../index.js';
-import { lastWeekWindow, rangeWindow, dayProfiles, stretchOf, scoreWeek, similarWeeks, optionSimilarityStatus } from '../../similarity.js';
+import { lastWeekWindow, rangeWindow, dayProfiles, stretchOf, scoreWeek, similarWeeks, optionSimilarityStatus, ensureIndexHistory } from '../../similarity.js';
 
 const IST = (y, m, d, hh, mm) => Date.UTC(y, m - 1, d, hh, mm) - 330 * 60000;
 
@@ -106,4 +106,26 @@ test('same price path but different HMA 50 / HMA 130 / SMA 50 lines scores lower
   assert.equal(flipped.parts.shape, 100); // price is identical
   assert.ok(flipped.score < same.score - 20, `${flipped.score} vs ${same.score}`);
   assert.ok(['hma50', 'hma130', 'sma50', 'gap50_130', 'gap50_sma', 'gap130_sma'].every((k) => k in flipped.parts));
+});
+
+test('daily history: GIFT NIFTY and NIFTY 50 15m, 3 years, once a day each; one failing does not stop the other', async () => {
+  const db = openDb(':memory:');
+  const now = IST(2026, 12, 8, 10, 0);
+  const calls = [];
+  const fetchOk = async (token, interval, f, t) => { calls.push({ token, interval, f, t }); return []; };
+  const r1 = await ensureIndexHistory(db, fetchOk, { now });
+  assert.deepEqual(r1.map((r) => r.name), ['GIFT NIFTY', 'NIFTY 50']);
+  assert.deepEqual([...new Set(calls.map((c) => c.token))], [291849, 256265]);
+  assert.ok(calls.every((c) => c.interval === '15minute'));
+  assert.equal(calls[0].f.slice(0, 10), '2023-12-09'); // 3 × 365 days back
+  // Same day again: nothing fetched.
+  calls.length = 0;
+  assert.ok((await ensureIndexHistory(db, fetchOk, { now })).every((r) => r.requests === 0));
+  assert.equal(calls.length, 0);
+  // Next day: GIFT fails, NIFTY 50 still updates.
+  const next = now + 86400000;
+  const fetchMixed = async (token) => { if (token === 291849) throw new Error('boom'); return []; };
+  const r3 = await ensureIndexHistory(db, fetchMixed, { now: next });
+  assert.equal(r3[0].error, 'boom');
+  assert.ok(!r3[1].error && r3[1].requests > 0);
 });

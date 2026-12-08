@@ -43,7 +43,12 @@ export const SIMILARITY = {
 const IST_OFFSET_MS = 330 * 60000;
 const WEEK_MS = 7 * 86400000;
 const GIFT = DEFAULT_CROSS_CONFIG.instrument;
-const HISTORY_KEY = 'gift_history_checked_day';
+// Index histories downloaded once a day (15m, up to 3 years). Each has its own
+// "checked today" key so a new index is fetched on the next run even if the others are done.
+export const HISTORY_INDICES = [
+  { name: 'GIFT NIFTY', token: GIFT.token, key: 'gift_history_checked_day' },
+  { name: 'NIFTY 50', token: 256265, key: 'nifty50_history_checked_day' },
+];
 
 const DAY_MS = 86400000;
 const dayAt = (day, cfg = SIMILARITY) => Date.parse(`${day}T00:00:00+05:30`) + cfg.dayStartMin * 60000;
@@ -71,14 +76,26 @@ export function rangeWindow({ from, to, now = Date.now(), cfg = SIMILARITY } = {
   return { start, end, from, to, lastDay };
 }
 
-/** Download up to 3 years of GIFT NIFTY 15m candles (once a day; only missing days are fetched). */
-export async function ensureGiftHistory(db, fetchHistorical, { now = Date.now(), cfg = SIMILARITY } = {}) {
+/**
+ * Download up to 3 years of 15m candles for each index in HISTORY_INDICES (once a day
+ * per index; only missing days are fetched). One index failing doesn't stop the others.
+ * @returns {Promise<Array<{name, requests, error?}>>}
+ */
+export async function ensureIndexHistory(db, fetchHistorical, { now = Date.now(), cfg = SIMILARITY, indices = HISTORY_INDICES } = {}) {
   const today = todayIST(now);
-  if (getMeta(db, HISTORY_KEY) === today) return { requests: 0 };
   const from = toInputDate(addDays(new Date(`${today}T00:00:00`), -Math.round(cfg.historyYears * 365)));
-  const r = await ensureCandles(db, fetchHistorical, { token: GIFT.token, interval: DEFAULT_CROSS_CONFIG.timeframe, from, to: today, now });
-  setMeta(db, HISTORY_KEY, today);
-  return r;
+  const out = [];
+  for (const ix of indices) {
+    if (getMeta(db, ix.key) === today) { out.push({ name: ix.name, requests: 0 }); continue; }
+    try {
+      const r = await ensureCandles(db, fetchHistorical, { token: ix.token, interval: DEFAULT_CROSS_CONFIG.timeframe, from, to: today, now });
+      setMeta(db, ix.key, today);
+      out.push({ name: ix.name, requests: r.requests });
+    } catch (e) {
+      out.push({ name: ix.name, requests: 0, error: e.message });
+    }
+  }
+  return out;
 }
 
 /**
