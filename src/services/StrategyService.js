@@ -107,6 +107,7 @@ export function describeInWords(config, setupCatalogue = []) {
       config.exits.targetMode === 'weekly-fib'
         ? 'targets use the prior expiry week H/M/L (Shorts in Mid–High target Mid if SL ≥ High else Low; Longs in Low–Mid require SL ≤ Low for Mid, and in Mid–High target 1.68 Fib).'
         : `the target is ${config.exits.targetR}× the risk.`,
+      config.exits.trailAtTarget ? 'When the target is hit, stop moves to breakeven and the trade holds to expiry.' : '',
       config.exits.afterStop === 'red-candle'
         ? 'If the stop is breached the trade is held: it exits only if price passes the high of the first red candle after the breach, otherwise it runs to the target, and an opposite cross no longer reverses it.'
         : config.exits.afterStop === 'flip'
@@ -127,6 +128,7 @@ export function describeInWords(config, setupCatalogue = []) {
         : config.holding === 'expiry'
           ? 'Trades are carried across sessions and closed at the weekly expiry 15:30 close.'
           : 'Trades are held overnight until stop, target or reversal.',
+      config.execution === 'nifty50' ? 'Signals from GIFT NIFTY are executed at matching NIFTY 50 prices and strikes;' : '',
       config.risk?.sizingMode === 'two-tier' ? '2-tier sizing applies (0.5× when SL > 250 or Short with SMA 50 between lines, 1.5× on 200–250 SL);' : '',
       config.instrumentMode === 'credit-spread'
         ? `executed as ${config.spread?.width || 300}-pt wide credit spreads (~${config.spread?.credit ?? 95} pts credit).`

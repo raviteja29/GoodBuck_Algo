@@ -22,7 +22,7 @@ const pct = (v) => (Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—');
 const tone = (v) => (v > 0 ? 'gb-pos' : v < 0 ? 'gb-neg' : '');
 
 const EXIT_LABELS = {
-  target: 'Target', stop: 'Stop', 'stop loss': 'Stop', expiry: 'Expiry', reversal: 'Reversal',
+  target: 'Target', stop: 'Stop', breakeven: 'Breakeven', 'stop loss': 'Stop', expiry: 'Expiry', reversal: 'Reversal',
   'intraday exit': 'Day close', 'end of test': 'Still open', 'red candle': 'Red candle',
   'expiry exit': 'Expiry',
 };

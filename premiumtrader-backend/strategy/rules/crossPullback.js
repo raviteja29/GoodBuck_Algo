@@ -197,6 +197,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       // 'reverse-touch': no reversal while a trade is open; once its stop is hit, the opposite
       // setup is traded at its HMA 50 touch level (a touch made before the stop counts as the level).
       reverseOnTouch: sc.exits.afterStop === 'reverse-touch',
+      trailAtTarget: !!sc.exits.trailAtTarget,
     };
   }
   const intraday = config.holding === 'intraday';
@@ -307,12 +308,12 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   // (the stopped side's after-stop mode and target R decide the flip).
   const exitAtStop = (i, exitPrice) => {
     const b = bars[i];
-    const { side, entry, entryIndex, setupId, touch, touchTs, touchMarket, isFlip } = pos;
-    close(exitPrice, i, 'stop');
+    const { side, entry, entryIndex, setupId, touch, touchTs, touchMarket, isFlip, trailed } = pos;
+    close(exitPrice, i, trailed ? 'breakeven' : 'stop');
     if (armed && armed.id === setupId) armed.dead = true;
     const { flipOnStop, R } = S[side];
     const flipSide = side === 'short' ? 'long' : 'short';
-    if (!flipOnStop || isFlip || !S[flipSide].enabled) return; // a side that is off takes no trades, flips included
+    if (!flipOnStop || isFlip || trailed || !S[flipSide].enabled) return; // a side that is off takes no trades, flips included
     const flipRisk = flipSide === 'long' ? exitPrice - entry : entry - exitPrice;
     if (flipRisk <= 0) return;
     pos = {
@@ -400,9 +401,19 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
           exitAtStop(i, beyond(pos.side, b.open, pos.stop) ? b.open : pos.stop);
           exitedThisBar = true;
         } else if (i > pos.entryIndex && Number.isFinite(pos.target) && (short ? b.low <= pos.target : b.high >= pos.target)) {
-          const gap = short ? b.open <= pos.target : b.open >= pos.target;
-          close(gap ? b.open : pos.target, i, 'target');
-          exitedThisBar = true;
+          if (S[pos.side].trailAtTarget) {
+            pos.stop = pos.entry;
+            pos.trailed = true;
+            pos.target = null;
+            if (expiryHold && pos.expEndTs != null && b.ts + barMs >= pos.expEndTs) {
+              close(b.close, i, 'expiry exit');
+              exitedThisBar = true;
+            }
+          } else {
+            const gap = short ? b.open <= pos.target : b.open >= pos.target;
+            close(gap ? b.open : pos.target, i, 'target');
+            exitedThisBar = true;
+          }
         } else if (expiryHold && pos.expEndTs != null && b.ts + barMs >= pos.expEndTs) {
           close(b.close, i, 'expiry exit');
           exitedThisBar = true;

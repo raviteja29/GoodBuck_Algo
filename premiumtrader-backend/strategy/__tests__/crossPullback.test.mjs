@@ -781,3 +781,37 @@ test('credit spread legs, two-tier sizing, and credit-spread / regime-switched p
   assert.equal(tiered.trades[0].instrumentUsed, 'Credit Spread');
   assert.equal(tiered.trades[0].spreadLegs, 'Sell 100 CE / Buy 400 CE');
 });
+
+test('trailAtTarget: moves SL to entry at target and exits at breakeven if price returns', () => {
+  const rows = [
+    ...SHORT.slice(0, 9),          // bar 7 enters short at 102, bar 8 hits target 46 -> moves SL to 102
+    [95, 105, 90, 104, 92, 104],   // returns to 102 -> exits at breakeven (no flip)
+  ];
+  const r = run(rows, cfg({ exits: { targetR: 2, afterStop: 'flip', trailAtTarget: true } }));
+  assert.deepEqual(r.trades.map(brief), [['short-first', 102, 102, 'breakeven']]);
+});
+
+test('execution nifty50: maps GIFT NIFTY signal trades onto NIFTY 50 prices and strikes', () => {
+  const candles = [];
+  const execCandles = [];
+  let t = Date.parse('2026-06-01T09:15:00+05:30');
+  for (let i = 0; i < 180; i += 1) {
+    const close = i < 140 ? 25000 + i * 3 : 25420 - (i - 140) * 6;
+    const time = new Date(t).toISOString();
+    candles.push({ time, open: close, high: close + 25, low: close - 25, close });
+    execCandles.push({ time, open: close - 100, high: close - 75, low: close - 125, close: close - 100 });
+    t += 15 * 60 * 1000;
+  }
+  const c = normalizeConfig({
+    type: 'hma-cross-pullback',
+    session: { start: '00:00', end: '23:59', exitTime: '23:55' },
+    execution: 'nifty50',
+    instrumentMode: 'credit-spread',
+    spread: { width: 100, credit: 50 },
+  }).config;
+  const r = runStrategy({ candles, from: '2026-06-01', to: '2026-06-30', config: c, executionCandles: execCandles });
+  assert.ok(r.trades.length > 0);
+  assert.equal(r.trades[0].executionSymbol, 'NIFTY 50');
+  assert.equal(r.trades[0].shortStrike, Math.round(r.trades[0].entryPrice / 50) * 50);
+  assert.equal(Math.abs(r.trades[0].longStrike - r.trades[0].shortStrike), 100);
+});

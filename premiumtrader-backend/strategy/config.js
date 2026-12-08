@@ -55,7 +55,7 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   // 'reverse-touch' = exit at the stop; no reversal while a trade is open - after the stop
   // the opposite setup is traded at its HMA 50 touch level (an earlier touch counts).
   // targetMode: 'r' = targetR x risk; 'weekly-fib' = prior expiry week H/M/L + 1.68 Fib.
-  exits: { targetR: 2, targetMode: 'r', afterStop: 'exit' },
+  exits: { targetR: 2, targetMode: 'r', afterStop: 'exit', trailAtTarget: false },
   reentry: true,
   // positions: 'single' = one trade, an opposite entry reverses it. 'both' = one short and
   // one long can be open together, each with its own stop and target.
@@ -68,6 +68,7 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   // touch points are read from the whole chart (GIFT NIFTY trades ~06:30-02:45).
   session: { start: '09:15', end: '15:30', exitTime: '15:15' },
   risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 0, sizingMode: 'flat' },
+  execution: 'signal',
   instrumentMode: 'index',
   spread: { width: 300, credit: 95 },
   // Which sides are traded. A side that is off starts no setups at all.
@@ -92,6 +93,7 @@ export const TARGET_MODES = ['r', 'weekly-fib'];
 export const STOP_MODES = ['exit', 'red-candle', 'flip', 'reverse-touch'];
 export const POSITION_MODES = ['single', 'both'];
 export const SIZING_MODES = ['flat', 'two-tier'];
+export const EXECUTION_MODES = ['signal', 'nifty50'];
 export const INSTRUMENT_MODES = ['index', 'credit-spread', 'regime-switched'];
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -162,6 +164,7 @@ function checkExits(exits, err) {
   exits.targetR = Math.round(r * 100) / 100;
   if (!TARGET_MODES.includes(exits.targetMode)) err('exits.targetMode', 'Target mode must be "r" or "weekly-fib"');
   if (!STOP_MODES.includes(exits.afterStop)) err('exits.afterStop', 'After the stop must be "exit", "red-candle", "flip" or "reverse-touch"');
+  exits.trailAtTarget = !!exits.trailAtTarget;
 }
 
 /**
@@ -197,6 +200,7 @@ function normalizeCrossPullback(src) {
     holding: src.holding ?? d.holding,
     session: { ...d.session, ...(src.session || {}) },
     risk: { ...d.risk, ...(src.risk || {}) },
+    execution: src.execution ?? d.execution,
     instrumentMode: src.instrumentMode ?? d.instrumentMode,
     spread: { ...d.spread, ...(src.spread || {}) },
     trade: { ...d.trade, ...(src.trade || {}) },
@@ -240,6 +244,7 @@ function normalizeCrossPullback(src) {
   }
   config.filters.skipShortBetweenLines = !!config.filters.skipShortBetweenLines;
   config.filters.skipLongBetweenLines = !!config.filters.skipLongBetweenLines;
+  if (!EXECUTION_MODES.includes(config.execution)) err('execution', 'Execution must be "signal" or "nifty50"');
   if (!INSTRUMENT_MODES.includes(config.instrumentMode)) err('instrumentMode', 'Instrument mode must be "index", "credit-spread", or "regime-switched"');
   const w = Number(config.spread.width);
   if (!isInt(w, 50, 1000)) err('spread.width', 'Spread wing width must be 50–1000 pts');
@@ -315,12 +320,14 @@ export function describeConfig(c) {
       const stopTag = { 'red-candle': ' · red-candle stop', flip: ' · flip on stop', 'reverse-touch': ' · reverse on next touch' }[exits.afterStop] || '';
       const minTag = risk?.minStop > 0 ? ` · min SL ${risk.minStop}` : '';
       const maxTag = risk?.maxStop > 0 ? ` · max SL ${risk.maxStop}` : '';
-      return `${targetTag}${stopTag}${minTag}${maxTag}`;
+      const trailTag = exits.trailAtTarget ? ' · trail BE at target' : '';
+      return `${targetTag}${stopTag}${minTag}${maxTag}${trailTag}`;
     };
     const posTag = c.positions === 'both' ? ' · long + short together' : '';
     const filterTag = (c.filters?.skipShortBetweenLines ? ' · skip short between lines' : '') + (c.filters?.skipLongBetweenLines ? ' · skip long between lines' : '');
     const sideTag = c.trade?.long === false ? ' · shorts only' : c.trade?.short === false ? ' · longs only' : '';
     const sizeTag = c.risk?.sizingMode === 'two-tier' ? ' · 2-tier sizing' : '';
+    const execTag = c.execution === 'nifty50' ? ' · on NIFTY 50' : '';
     const instTag = c.instrumentMode === 'credit-spread'
       ? ` · ${c.spread?.width || 300}w credit spread`
       : c.instrumentMode === 'regime-switched'
@@ -330,7 +337,7 @@ export function describeConfig(c) {
     const trend = c.short && c.trade?.short !== false
       ? `${c.trade?.long === false ? '' : `long ${main} · `}short ${describeTrend(c.short.trend)} cross · ${rules(c.short.exits, c.short.risk)}`
       : main;
-    return `${c.instrument.symbol} · ${tf} · ${trend}${posTag}${filterTag}${sideTag}${sizeTag}${instTag} · ${c.holding}`;
+    return `${c.instrument.symbol} · ${tf} · ${trend}${posTag}${filterTag}${sideTag}${sizeTag}${execTag}${instTag} · ${c.holding}`;
   }
   return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} · ${c.setups.length} setup${c.setups.length === 1 ? '' : 's'}`;
 }

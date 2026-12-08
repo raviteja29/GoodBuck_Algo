@@ -84,8 +84,15 @@ export async function runStrategyBacktest(db, fetchHistorical, { strategyId, fro
       throw new BacktestError(`No ${config.timeframe} candles for ${config.instrument.symbol} between ${loadFrom} and ${loadTo}. Check the instrument and your Kite historical-data access.`);
     }
 
+    let executionCandles = null;
+    if (config.type === 'hma-cross-pullback' && config.execution === 'nifty50') {
+      const niftySource = { token: 256265, interval: config.timeframe, from, to };
+      await ensureCandles(db, fetchHistorical, { ...niftySource, now });
+      executionCandles = getCandles(db, niftySource);
+    }
+
     const computeStarted = Date.now();
-    const result = runStrategy({ candles, from, to, config });
+    const result = runStrategy({ candles, from, to, config, executionCandles });
     const finished = Date.now();
 
     const info = {

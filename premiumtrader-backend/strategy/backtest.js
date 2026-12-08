@@ -148,7 +148,7 @@ export function runBacktest({ candles, from, to, config = DEFAULT_CONFIG, setupK
  * Run any strategy type. Level-touch goes through runBacktest (unchanged);
  * other types have their own engine but share the summary and metrics.
  */
-export function runStrategy({ candles, from, to, config }) {
+export function runStrategy({ candles, from, to, config, executionCandles = null }) {
   let result;
   if (config.type === 'hma-cross-pullback') {
     const { trades, setups } = runCrossPullback({ candles, from, to, config });
@@ -161,7 +161,71 @@ export function runStrategy({ candles, from, to, config }) {
     annotateWithOverlay(result.trades, candles, config.overlay, trendFor);
     result.overlaySummary = buildOverlaySummary(result.trades, config.overlay, trendFor);
   }
+  if (config.type === 'hma-cross-pullback' && config.execution === 'nifty50' && executionCandles?.length) {
+    result.trades = mapTradesToExecution(result.trades, executionCandles, config);
+    result.summary = buildSummary(result.trades);
+    result.metrics = buildMetrics(result.trades);
+    if (config.overlay?.enabled) {
+      const trendFor = (side) => sideConfig(config, side).trend;
+      result.overlaySummary = buildOverlaySummary(result.trades, config.overlay, trendFor);
+    }
+  }
   return result;
+}
+
+function mapTradesToExecution(trades, executionCandles, config) {
+  const bars = executionCandles
+    .map(normalizeCandle)
+    .filter((c) => Number.isFinite(c.close))
+    .map((c) => ({ ...c, ts: parseCandleTime(c.time).getTime() }))
+    .sort((a, b) => a.ts - b.ts);
+  if (!bars.length) return trades;
+  const findBar = (ts) => {
+    let lo = 0, hi = bars.length - 1, best = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (bars[mid].ts <= ts) { best = bars[mid]; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    return best && Math.abs(best.ts - ts) <= 3600000 ? best : null;
+  };
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const w = config.spread?.width || 300;
+  const cr = config.spread?.credit ?? 95;
+  const out = [];
+  for (const t of trades) {
+    const bIn = findBar(t.entryTs);
+    const bOut = findBar(t.exitTs);
+    if (!bIn || !bOut) continue;
+    const inPx = r2(bIn.close);
+    const outPx = r2(bOut.close);
+    const rawPoints = r2(t.side === 'short' ? inPx - outPx : outPx - inPx);
+    const shortStrike = Math.round(inPx / 50) * 50;
+    const optionType = t.side === 'short' ? 'CE' : 'PE';
+    const longStrike = t.side === 'short' ? shortStrike + w : shortStrike - w;
+    const spreadLegs = `Sell ${shortStrike} ${optionType} / Buy ${longStrike} ${optionType}`;
+    const intr = t.side === 'short'
+      ? Math.min(w, Math.max(0, outPx - shortStrike))
+      : Math.min(w, Math.max(0, shortStrike - outPx));
+    const spreadPoints = r2(cr - intr);
+    const basePoints = t.instrumentUsed === 'Credit Spread' ? spreadPoints : rawPoints;
+    const points = r2(basePoints * (t.sizeMult ?? 1));
+    out.push({
+      ...t,
+      entryPrice: inPx,
+      exitPrice: outPx,
+      shortStrike,
+      longStrike,
+      optionType,
+      spreadLegs,
+      rawPoints,
+      spreadPoints,
+      points,
+      result: points > 0 ? 'win' : points < 0 ? 'loss' : 'flat',
+      executionSymbol: 'NIFTY 50',
+    });
+  }
+  return out;
 }
 
 const overlayLabel = (o) => `${INDICATOR_LABEL[o.type]} ${o.period}`;

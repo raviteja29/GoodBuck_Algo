@@ -487,6 +487,13 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
               </Row>
               {targetRow('')}
               {stopRow('')}
+              <SwitchRow
+                id="sb-trail-at-target"
+                label="Trail SL to breakeven at target"
+                hint="Instead of exiting when target is reached, move SL to entry price and hold to expiry (captures remaining option theta)"
+                checked={!!config.exits?.trailAtTarget}
+                onChange={(v) => update('exits.trailAtTarget', v)}
+              />
               <Row
                 label="Positions"
                 hint={config.positions === 'both' ? 'One short and one long can be open together, each with its own stop and target.' : 'One trade at a time; an opposite entry closes it and reverses.'}
@@ -608,6 +615,22 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
               {!isLevel && stopLimitRows('')}
               {!isLevel && (
                 <>
+                  <Row
+                    label="Execute on"
+                    hint="Use the signal chart (GIFT NIFTY) for direction, entry, SL & targets, and map trade fills & strikes onto NIFTY 50"
+                    error={errors.execution}
+                  >
+                    <div role="radiogroup" aria-label="Execute on" className="gb-segmented">
+                      {[
+                        ['signal', `Same (${config.instrument.symbol || 'Signal'})`],
+                        ['nifty50', 'NIFTY 50 (from GIFT signals)'],
+                      ].map(([m, lbl]) => (
+                        <button key={m} type="button" role="radio" aria-checked={(config.execution || 'signal') === m} onClick={() => update('execution', m)}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
                   <Row
                     label="Position sizing"
                     hint="2-Tier halves size (0.5×) when SL > 250 or Short with SMA 50 between lines, and sizes up (1.5×) on 200–250 pt SL setups"
