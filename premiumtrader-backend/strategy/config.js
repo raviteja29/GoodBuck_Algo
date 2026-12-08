@@ -67,7 +67,9 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   // Trading hours: trades are placed/exited only in [start, end). The setup and
   // touch points are read from the whole chart (GIFT NIFTY trades ~06:30-02:45).
   session: { start: '09:15', end: '15:30', exitTime: '15:15' },
-  risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 0 },
+  risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 0, sizingMode: 'flat' },
+  instrumentMode: 'index',
+  spread: { width: 300, credit: 95 },
   // Which sides are traded. A side that is off starts no setups at all.
   trade: { long: true, short: true },
   // Short-side settings. null = shorts use the same settings as longs (the fields above).
@@ -89,6 +91,8 @@ export const HOLDING_MODES = ['overnight', 'intraday', 'expiry'];
 export const TARGET_MODES = ['r', 'weekly-fib'];
 export const STOP_MODES = ['exit', 'red-candle', 'flip', 'reverse-touch'];
 export const POSITION_MODES = ['single', 'both'];
+export const SIZING_MODES = ['flat', 'two-tier'];
+export const INSTRUMENT_MODES = ['index', 'credit-spread', 'regime-switched'];
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -138,6 +142,10 @@ function checkRisk(config, err, withMinStop = false) {
   if (withMinStop && !isInt(config.risk.minStop, 0, 2000)) err('risk.minStop', 'Min stop must be 0–2000 pts');
   if (withMinStop && !isInt(config.risk.maxStop ?? 0, 0, 5000)) err('risk.maxStop', 'Max stop must be 0–5000 pts (0 = no limit)');
   else if (withMinStop) config.risk.maxStop = config.risk.maxStop ?? 0;
+  if (withMinStop) {
+    config.risk.sizingMode = config.risk.sizingMode ?? 'flat';
+    if (!SIZING_MODES.includes(config.risk.sizingMode)) err('risk.sizingMode', 'Sizing mode must be "flat" or "two-tier"');
+  }
 }
 
 function checkTimes(session, keys, err) {
@@ -189,6 +197,8 @@ function normalizeCrossPullback(src) {
     holding: src.holding ?? d.holding,
     session: { ...d.session, ...(src.session || {}) },
     risk: { ...d.risk, ...(src.risk || {}) },
+    instrumentMode: src.instrumentMode ?? d.instrumentMode,
+    spread: { ...d.spread, ...(src.spread || {}) },
     trade: { ...d.trade, ...(src.trade || {}) },
     short: null,
     filters: { ...d.filters, ...(src.filters || {}) },
@@ -230,6 +240,13 @@ function normalizeCrossPullback(src) {
   }
   config.filters.skipShortBetweenLines = !!config.filters.skipShortBetweenLines;
   config.filters.skipLongBetweenLines = !!config.filters.skipLongBetweenLines;
+  if (!INSTRUMENT_MODES.includes(config.instrumentMode)) err('instrumentMode', 'Instrument mode must be "index", "credit-spread", or "regime-switched"');
+  const w = Number(config.spread.width);
+  if (!isInt(w, 50, 1000)) err('spread.width', 'Spread wing width must be 50–1000 pts');
+  config.spread.width = w;
+  const cr = Number(config.spread.credit);
+  if (!Number.isFinite(cr) || cr < 5 || cr > 500) err('spread.credit', 'Assumed credit must be 5–500 pts');
+  config.spread.credit = Math.round(cr * 100) / 100;
   config.alerts.touch = !!config.alerts.touch;
   return { config, errors };
 }
@@ -303,11 +320,17 @@ export function describeConfig(c) {
     const posTag = c.positions === 'both' ? ' · long + short together' : '';
     const filterTag = (c.filters?.skipShortBetweenLines ? ' · skip short between lines' : '') + (c.filters?.skipLongBetweenLines ? ' · skip long between lines' : '');
     const sideTag = c.trade?.long === false ? ' · shorts only' : c.trade?.short === false ? ' · longs only' : '';
+    const sizeTag = c.risk?.sizingMode === 'two-tier' ? ' · 2-tier sizing' : '';
+    const instTag = c.instrumentMode === 'credit-spread'
+      ? ` · ${c.spread?.width || 300}w credit spread`
+      : c.instrumentMode === 'regime-switched'
+        ? ` · regime-switched (${c.spread?.width || 300}w)`
+        : '';
     const main = `${describeTrend(c.trend)} cross · ${rules(c.exits, c.risk)}`;
     const trend = c.short && c.trade?.short !== false
       ? `${c.trade?.long === false ? '' : `long ${main} · `}short ${describeTrend(c.short.trend)} cross · ${rules(c.short.exits, c.short.risk)}`
       : main;
-    return `${c.instrument.symbol} · ${tf} · ${trend}${posTag}${filterTag}${sideTag} · ${c.holding}`;
+    return `${c.instrument.symbol} · ${tf} · ${trend}${posTag}${filterTag}${sideTag}${sizeTag}${instTag} · ${c.holding}`;
   }
   return `${c.instrument.symbol} · ${tf} · ${describeTrend(c.trend)} · ${c.setups.length} setup${c.setups.length === 1 ? '' : 's'}`;
 }

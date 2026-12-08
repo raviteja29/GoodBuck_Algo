@@ -750,3 +750,34 @@ test('config: per-side validation, defaults and summary', () => {
   assert.equal(describeConfig(c), 'GIFTNIFTY · 15m · long HMA 50/130 cross · 2R · short HMA 50/200 cross · 1R · overnight');
   assert.equal(describeConfig(cfg({ trade: { long: true, short: false } })), 'GIFTNIFTY · 15m · HMA 50/130 cross · 2R · longs only · overnight');
 });
+
+test('credit spread legs, two-tier sizing, and credit-spread / regime-switched payoff modes', () => {
+  // SHORT: entry 102, stop 130 (stopDist = 28 -> 1x in two-tier), exit 46 (target)
+  const sp = run(SHORT, cfg({
+    instrumentMode: 'credit-spread',
+    spread: { width: 300, credit: 95 },
+    risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 0, sizingMode: 'flat' },
+  }));
+  assert.equal(sp.trades[0].spreadLegs, 'Sell 100 CE / Buy 400 CE');
+  assert.equal(sp.trades[0].longStrike, 400);
+  assert.equal(sp.trades[0].instrumentUsed, 'Credit Spread');
+  assert.equal(sp.trades[0].points, 95); // exit 46 <= shortStrike 100 -> full credit kept
+  assert.equal(sp.trades[0].rawPoints, 56);
+
+  // Two-tier sizing: stopDist 200-250 gets 1.5x, >250 gets 0.5x
+  const wideRows = [
+    [100, 360, 90, 110, 110, 100], // bull stretch high 360
+    [110, 115, 95, 100, 98, 100],  // bear cross, SL 360
+    [95, 105, 90, 94, 97, 100],    // touch at 97, SL 360 -> stopDist = 263 (>250 -> 0.5x)
+  ];
+  const tiered = run(wideRows, cfg({
+    exits: { targetR: 2, targetMode: 'r', afterStop: 'exit' },
+    risk: { lots: 1, lotSize: 1, minStop: 0, maxStop: 0, sizingMode: 'two-tier' },
+    instrumentMode: 'regime-switched',
+    spread: { width: 300, credit: 95 },
+  }));
+  assert.equal(tiered.trades.length, 1);
+  assert.equal(tiered.trades[0].sizeMult, 0.5);
+  assert.equal(tiered.trades[0].instrumentUsed, 'Credit Spread');
+  assert.equal(tiered.trades[0].spreadLegs, 'Sell 100 CE / Buy 400 CE');
+});
