@@ -127,6 +127,12 @@ export function describeInWords(config, setupCatalogue = []) {
         : config.holding === 'expiry'
           ? 'Trades are carried across sessions and closed at the weekly expiry 15:30 close.'
           : 'Trades are held overnight until stop, target or reversal.',
+      config.risk?.sizingMode === 'two-tier' ? '2-tier sizing applies (0.5× when SL > 250 or Short with SMA 50 between lines, 1.5× on 200–250 SL);' : '',
+      config.instrumentMode === 'credit-spread'
+        ? `executed as ${config.spread?.width || 300}-pt wide credit spreads (~${config.spread?.credit ?? 95} pts credit).`
+        : config.instrumentMode === 'regime-switched'
+          ? `regime-switched execution: ${config.spread?.width || 300}-pt credit spreads on choppy/wide weeks (SL > 250 or Short between lines), Index/Futures on clean weeks.`
+          : '',
     ].filter(Boolean).join(' ');
   }
   const tf = timeframeLabel(config.timeframe);

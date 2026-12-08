@@ -606,6 +606,49 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
                 <input id="sb-lotsize" type="number" min="1" step="1" value={config.risk.lotSize} onChange={(e) => update('risk.lotSize', e.target.value === '' ? '' : Number(e.target.value))} />
               </Row>
               {!isLevel && stopLimitRows('')}
+              {!isLevel && (
+                <>
+                  <Row
+                    label="Position sizing"
+                    hint="2-Tier halves size (0.5×) when SL > 250 or Short with SMA 50 between lines, and sizes up (1.5×) on 200–250 pt SL setups"
+                    error={errors['risk.sizingMode']}
+                  >
+                    <div role="radiogroup" aria-label="Position sizing" className="gb-segmented">
+                      {[
+                        ['flat', 'Flat 1×'],
+                        ['two-tier', '2-Tier (0.5× / 1× / 1.5×)'],
+                      ].map(([m, lbl]) => (
+                        <button key={m} type="button" role="radio" aria-checked={(config.risk?.sizingMode || 'flat') === m} onClick={() => update('risk.sizingMode', m)}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+                  <Row
+                    label="Instrument / payoff"
+                    hint="Regime-switched uses the Credit Spread on choppy/wide weeks (SL > 250 or Short with SMA 50 between lines) and Index/Futures on clean weeks"
+                    error={errors.instrumentMode}
+                  >
+                    <div role="radiogroup" aria-label="Instrument mode" className="gb-segmented">
+                      {[
+                        ['index', 'Index / Futures'],
+                        ['credit-spread', 'Credit Spread'],
+                        ['regime-switched', 'Regime-Switched A/B'],
+                      ].map(([m, lbl]) => (
+                        <button key={m} type="button" role="radio" aria-checked={(config.instrumentMode || 'index') === m} onClick={() => update('instrumentMode', m)}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+                  <Row label="Spread wing width" hint="Distance from short strike to long hedge (300 pts recommended for 100+ pt stops)" error={errors['spread.width']} htmlFor="sb-spread-width">
+                    <input id="sb-spread-width" type="number" min="50" max="1000" step="50" value={config.spread?.width ?? 300} onChange={(e) => update('spread.width', e.target.value === '' ? '' : Number(e.target.value))} />
+                  </Row>
+                  <Row label="Assumed spread credit" hint="Estimated net credit collected per spread (used for Credit Spread / Regime-Switched P&L)" error={errors['spread.credit']} htmlFor="sb-spread-credit">
+                    <input id="sb-spread-credit" type="number" min="5" max="500" step="5" value={config.spread?.credit ?? 95} onChange={(e) => update('spread.credit', e.target.value === '' ? '' : Number(e.target.value))} />
+                  </Row>
+                </>
+              )}
             </div>
           </section>
 

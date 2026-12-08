@@ -201,9 +201,14 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
   }
   const intraday = config.holding === 'intraday';
   const expiryHold = config.holding === 'expiry';
+  const sizingMode = config.risk?.sizingMode || 'flat';
+  const instrumentMode = config.instrumentMode || 'index';
+  const spreadWidth = config.spread?.width || 300;
+  const spreadCredit = config.spread?.credit ?? 95;
+  const needOverlay = S.long.skipBetweenLines || S.short.skipBetweenLines || sizingMode === 'two-tier' || instrumentMode === 'regime-switched';
   const overlayType = config.overlay?.type || 'sma';
   const overlayPeriod = config.overlay?.period || 50;
-  const liveOverlay = (S.long.skipBetweenLines || S.short.skipBetweenLines)
+  const liveOverlay = needOverlay
     ? (i) => liveLineAt(closes, overlayType, overlayPeriod, i)
     : null;
   const isOverlayBetweenLines = (side, i, price) => {
@@ -237,7 +242,24 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
 
   const close = (price, i, reason) => {
     const b = bars[i];
-    const points = pos.side === 'short' ? pos.entry - price : price - pos.entry;
+    const rawPoints = pos.side === 'short' ? pos.entry - price : price - pos.entry;
+    const shortStrike = Math.round(pos.entry / 50) * 50;
+    const optionType = pos.side === 'short' ? 'CE' : 'PE';
+    const longStrike = pos.side === 'short' ? shortStrike + spreadWidth : shortStrike - spreadWidth;
+    const spreadLegs = `Sell ${shortStrike} ${optionType} / Buy ${longStrike} ${optionType}`;
+    const intrinsic = pos.side === 'short'
+      ? Math.min(spreadWidth, Math.max(0, price - shortStrike))
+      : Math.min(spreadWidth, Math.max(0, shortStrike - price));
+    const spreadPoints = round2(spreadCredit - intrinsic);
+    const stopDist = Math.abs(pos.entry - pos.stop);
+    const isChop = stopDist > 250 || (pos.side === 'short' && pos.betweenLines);
+    const useSpread = instrumentMode === 'credit-spread' || (instrumentMode === 'regime-switched' && isChop);
+    const instrumentUsed = useSpread ? 'Credit Spread' : 'Index / Futures';
+    const basePoints = useSpread ? spreadPoints : rawPoints;
+    const sizeMult = sizingMode === 'two-tier'
+      ? (isChop ? 0.5 : (stopDist >= 200 && stopDist <= 250) ? 1.5 : 1)
+      : 1;
+    const points = round2(basePoints * sizeMult);
     trades.push({
       setupKey: `${pos.side}-${pos.kind}`,
       setupName: CROSS_SETUP_NAMES[`${pos.side}-${pos.kind}`],
@@ -256,11 +278,20 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       target: round2(pos.target),
       exitReason: reason,
       ...(pos.breachTs != null ? { breachTs: pos.breachTs, redCandleLevel: pos.confirm != null ? round2(pos.confirm) : null } : {}),
-      points: round2(points),
+      points,
+      rawPoints: round2(rawPoints),
+      spreadPoints,
+      sizeMult,
+      instrumentUsed,
       result: points > 0 ? 'win' : points < 0 ? 'loss' : 'flat',
-      // Credit-spread label: sell the strike nearest the entry (50s).
+      // Credit-spread legs: sell nearest 50 strike, buy wing at +/- spreadWidth.
       spread: pos.side === 'short' ? 'Bear call spread' : 'Bull put spread',
-      shortStrike: Math.round(pos.entry / 50) * 50,
+      shortStrike,
+      longStrike,
+      optionType,
+      spreadLegs,
+      spreadWidth,
+      spreadCredit,
       legs: [],
     });
     pos = null;
@@ -297,6 +328,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
       touch,
       touchTs,
       touchMarket,
+      betweenLines: needOverlay ? isOverlayBetweenLines(flipSide, i, exitPrice) : false,
       setupId,
     };
     if (i > entryIndex && touched(flipSide, b, entry)) close(entry, i, 'stop');
@@ -445,6 +477,7 @@ export function runCrossPullback({ candles, from, to, config, series = null, tra
         touch: s.touch,
         touchTs: s.touchTs,
         touchMarket: s.touchMarket,
+        betweenLines: needOverlay ? isOverlayBetweenLines(s.side, i, fill) : false,
         setupId: s.id,
       };
       // Conservative: if this bar also reached the stop, assume it came after the entry.

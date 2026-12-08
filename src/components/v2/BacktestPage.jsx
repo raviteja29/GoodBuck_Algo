@@ -440,7 +440,13 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
                         <td>{fmtDateTime(t.entryTs)}</td>
                         <td className="gb-l">
                           {setupLabel(t.setupName)}
-                          {t.shortStrike != null && <div className="gb-muted">Sell {t.shortStrike} {t.side === 'short' ? 'CE' : 'PE'}</div>}
+                          {(t.spreadLegs || t.shortStrike != null) && (
+                            <div className="gb-muted">
+                              {t.spreadLegs || `Sell ${t.shortStrike} ${t.side === 'short' ? 'CE' : 'PE'}`}
+                              {t.instrumentUsed && t.instrumentUsed !== 'Index / Futures' ? ` · ${t.instrumentUsed}` : ''}
+                              {t.sizeMult != null && t.sizeMult !== 1 ? ` · ${t.sizeMult}×` : ''}
+                            </div>
+                          )}
                         </td>
                         <td className="gb-hide-sm">{price(t.entryPrice)}</td>
                         <td className="gb-hide-sm">{price(t.exitPrice)}</td>
