@@ -30,6 +30,35 @@ const exitLabel = (reason) => EXIT_LABELS[reason] || 'Reversal';
 // Weekly Levels names are "Mid Rising Long" -> "Mid · Rising Long"; Cross Pullback names already have a separator.
 const setupLabel = (name = '') => (name.includes('·') ? name : name.replace(/^(\w+) /, '$1 · '));
 
+function tradingWeekKey(ms) {
+  // Group into Wed -> Tue trading weeks (IST) to align with weekly expiry cycles.
+  const ist = new Date(ms + 330 * 60000);
+  const dow = ist.getUTCDay(); // 0=Sun..3=Wed..6=Sat
+  const back = (dow - 3 + 7) % 7;
+  const wed = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() - back));
+  const tue = new Date(wed.getTime() + 6 * 86400000);
+  const key = wed.toISOString().slice(0, 10);
+  const fmt = (d) => new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short' }).format(d);
+  return { key, label: `${fmt(wed)} – ${fmt(tue)} ${tue.getUTCFullYear()}` };
+}
+
+function groupTradesByWeek(trades = []) {
+  const map = new Map();
+  for (const t of trades) {
+    const { key, label } = tradingWeekKey(t.entryTs);
+    let g = map.get(key);
+    if (!g) {
+      g = { key, label, trades: [], wins: 0, losses: 0, net: 0 };
+      map.set(key, g);
+    }
+    g.trades.push(t);
+    if (t.points > 0) g.wins += 1;
+    else if (t.points < 0) g.losses += 1;
+    g.net += t.points;
+  }
+  return [...map.values()];
+}
+
 function computeStressStats(trades = []) {
   if (!trades.length) return null;
   const total = trades.reduce((a, t) => a + t.points, 0);
@@ -197,6 +226,7 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
   const [showAll, setShowAll] = useState(false);
+  const [openWeeks, setOpenWeeks] = useState({});
   const [selected, setSelected] = useState(null);
   const [spreadWidth, setSpreadWidth] = useState(100);
   const [spreadCredit, setSpreadCredit] = useState(30); // entryTs of the trade shown on the chart
@@ -279,6 +309,16 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
   const lineNames = result?.info?.overlaySummary?.[0]?.lines || 'the trend lines';
   const tradeCols = 6 + (maLabel ? 1 : 0);
   const summary = useMemo(() => (result?.summary ? [...result.summary].sort((a, b) => b.points - a.points) : []), [result]);
+  const weeks = useMemo(() => groupTradesByWeek(trades), [trades]);
+  const visibleWeeks = showAll ? weeks : weeks.slice(0, 15);
+  const hasStrikes = useMemo(() => trades.some((t) => t.spreadLegs || t.shortStrike != null), [trades]);
+  const isWeekOpen = (key, idx) => (openWeeks[key] != null ? openWeeks[key] : idx === 0);
+  const toggleWeek = (key, idx) => setOpenWeeks((prev) => ({ ...prev, [key]: !(prev[key] != null ? prev[key] : idx === 0) }));
+  const toggleAllWeeks = (expand) => {
+    const next = {};
+    visibleWeeks.forEach((w) => { next[w.key] = expand; });
+    setOpenWeeks(next);
+  };
   const stress = useMemo(() => computeStressStats(result?.trades || []), [result]);
   const spreadRisk = useMemo(
     () => computeSpreadRisk(result?.trades || [], Number(spreadWidth) || 0, Number(spreadCredit) || 0),
@@ -420,58 +460,102 @@ const BacktestPage = ({ initialStrategyId, autoRun = false, onAutoRunStarted, on
 
             <section aria-labelledby="trades" className="gb-section gb-bt-trades">
               <div className="gb-section-head">
-                <h2 id="trades" className="gb-h2">Trades</h2>
-                {trades.length > 0 && <button type="button" className="gb-link-btn" onClick={() => BacktestService.downloadCsv(result.id).catch((e) => setError(e.message))}>Export CSV</button>}
+                <h2 id="trades" className="gb-h2">Trades by week</h2>
+                <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+                  {weeks.length > 0 && (
+                    <button type="button" className="gb-link-btn" onClick={() => toggleAllWeeks(!visibleWeeks.every((w, i) => isWeekOpen(w.key, i)))}>
+                      {visibleWeeks.every((w, i) => isWeekOpen(w.key, i)) ? 'Collapse all' : 'Expand all'}
+                    </button>
+                  )}
+                  {trades.length > 0 && <button type="button" className="gb-link-btn" onClick={() => BacktestService.downloadCsv(result.id).catch((e) => setError(e.message))}>Export CSV</button>}
+                </div>
               </div>
-              <div className="gb-card gb-table-wrap">
-                <table className="gb-table">
-                  <thead><tr><th>Entry</th><th className="gb-l">Setup</th><th className="gb-hide-sm">In</th><th className="gb-hide-sm">Out</th><th className="gb-l">Exit</th>{maLabel && <th className="gb-hide-sm">{maLabel} at entry</th>}<th>Pts</th></tr></thead>
-                  <tbody>
-                    {visible.length === 0 && <tr><td colSpan={tradeCols} className="gb-muted">No trades in this period</td></tr>}
-                    {visible.map((t) => (
-                      <tr
-                        key={`${t.entryTs}-${t.setupKey}`}
-                        className={`gb-tr-click${selectedTrade?.entryTs === t.entryTs ? ' sel' : ''}`}
-                        onClick={() => { setSelected(t.entryTs); document.getElementById('tchart')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}
-                        tabIndex={0}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(t.entryTs); } }}
-                        aria-selected={selectedTrade?.entryTs === t.entryTs}
+              {visibleWeeks.length === 0 && (
+                <div className="gb-card" style={{ padding: 16 }}><span className="gb-muted">No trades in this period</span></div>
+              )}
+              <div className="gb-week-list">
+                {visibleWeeks.map((w, idx) => {
+                  const expanded = isWeekOpen(w.key, idx);
+                  return (
+                    <div key={w.key} className="gb-card gb-week-card">
+                      <button
+                        type="button"
+                        className="gb-week-head"
+                        aria-expanded={expanded}
+                        onClick={() => toggleWeek(w.key, idx)}
                       >
-                        <td>{fmtDateTime(t.entryTs)}</td>
-                        <td className="gb-l">
-                          {setupLabel(t.setupName)}
-                          {(t.spreadLegs || t.shortStrike != null) && (
-                            <div className="gb-muted">
-                              {t.spreadLegs || `Sell ${t.shortStrike} ${t.side === 'short' ? 'CE' : 'PE'}`}
-                              {t.instrumentUsed && t.instrumentUsed !== 'Index / Futures' ? ` · ${t.instrumentUsed}` : ''}
-                              {t.sizeMult != null && t.sizeMult !== 1 ? ` · ${t.sizeMult}×` : ''}
-                            </div>
-                          )}
-                        </td>
-                        <td className="gb-hide-sm">{price(t.entryPrice)}</td>
-                        <td className="gb-hide-sm">{price(t.exitPrice)}</td>
-                        <td className="gb-l" title={t.legs.length > 1 ? `${t.legs.length} legs (reversed)` : t.exitReason}>
-                          {exitLabel(t.exitReason)}{t.legs.length > 1 && <span className="gb-muted gb-legs"> · {t.legs.length} legs</span>}
-                        </td>
-                        {maLabel && (
-                          <td className="gb-hide-sm gb-ma-cell" title={t.overlay?.entryPosition ? `At entry: ${maLabel} ${price(t.overlay.atEntry)}, ${lineNames.split(' & ')[0]} ${price(t.overlay.fastAtEntry)}, slow line ${price(t.overlay.slowAtEntry)}` : ''}>
-                            {t.overlay ? (
-                              <>
-                                {maPos && <span>{POSITION_LABEL[t.overlay.entryPosition] || '—'}</span>}
-                                <span className="gb-muted">{price(t.overlay.atEntry)}</span>
-                              </>
-                            ) : '—'}
-                          </td>
-                        )}
-                        <td className={tone(t.points)}>{signed(t.points, 1)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        <span className="gb-week-title">
+                          <span className="gb-week-caret">{expanded ? '▾' : '▸'}</span>
+                          <strong>{w.label}</strong>
+                          <span className="gb-muted">{w.trades.length} trade{w.trades.length === 1 ? '' : 's'} · {w.wins}W / {w.losses}L</span>
+                        </span>
+                        <b className={tone(w.net)}>{signed(w.net, 1)} pts</b>
+                      </button>
+                      {expanded && (
+                        <div className="gb-table-wrap" style={{ borderTop: '1px solid var(--gb-separator)' }}>
+                          <table className="gb-table">
+                            <thead>
+                              <tr>
+                                <th>Entry</th>
+                                <th className="gb-l">Setup</th>
+                                {hasStrikes && <th className="gb-l">Credit Spread Strikes</th>}
+                                <th className="gb-hide-sm">In</th>
+                                <th className="gb-hide-sm">Out</th>
+                                <th className="gb-l">Exit</th>
+                                {maLabel && <th className="gb-hide-sm">{maLabel}</th>}
+                                <th>Pts</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {w.trades.map((t) => (
+                                <tr
+                                  key={`${t.entryTs}-${t.setupKey}`}
+                                  className={`gb-tr-click${selectedTrade?.entryTs === t.entryTs ? ' sel' : ''}`}
+                                  onClick={() => { setSelected(t.entryTs); document.getElementById('tchart')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}
+                                  tabIndex={0}
+                                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(t.entryTs); } }}
+                                  aria-selected={selectedTrade?.entryTs === t.entryTs}
+                                >
+                                  <td>{fmtDateTime(t.entryTs)}</td>
+                                  <td className="gb-l">
+                                    {setupLabel(t.setupName)}
+                                    {t.sizeMult != null && t.sizeMult !== 1 && <span className="gb-muted"> · {t.sizeMult}×</span>}
+                                  </td>
+                                  {hasStrikes && (
+                                    <td className="gb-l" title={t.stop != null ? `SL ${price(t.stop)}${t.target != null ? ` · Target ${price(t.target)}` : ''}` : ''}>
+                                      {t.spreadLegs || (t.shortStrike != null ? `Sell ${t.shortStrike} ${t.side === 'short' ? 'CE' : 'PE'}` : '—')}
+                                      {t.instrumentUsed && t.instrumentUsed !== 'Index / Futures' && <span className="gb-muted"> · {t.instrumentUsed}</span>}
+                                    </td>
+                                  )}
+                                  <td className="gb-hide-sm">{price(t.entryPrice)}</td>
+                                  <td className="gb-hide-sm">{price(t.exitPrice)}</td>
+                                  <td className="gb-l" title={t.legs.length > 1 ? `${t.legs.length} legs (reversed)` : t.exitReason}>
+                                    {exitLabel(t.exitReason)}{t.legs.length > 1 && <span className="gb-muted gb-legs"> · {t.legs.length} legs</span>}
+                                  </td>
+                                  {maLabel && (
+                                    <td className="gb-hide-sm gb-ma-cell" title={t.overlay?.entryPosition ? `At entry: ${maLabel} ${price(t.overlay.atEntry)}, ${lineNames.split(' & ')[0]} ${price(t.overlay.fastAtEntry)}, slow line ${price(t.overlay.slowAtEntry)}` : ''}>
+                                      {t.overlay ? (
+                                        <>
+                                          {maPos && <span>{POSITION_LABEL[t.overlay.entryPosition] || '—'}</span>}
+                                          <span className="gb-muted">{price(t.overlay.atEntry)}</span>
+                                        </>
+                                      ) : '—'}
+                                    </td>
+                                  )}
+                                  <td className={tone(t.points)}>{signed(t.points, 1)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              {trades.length > 25 && (
-                <button type="button" className="gb-link-btn" onClick={() => setShowAll((v) => !v)}>
-                  {showAll ? 'Show latest 25' : `Show all ${trades.length} trades`}
+              {weeks.length > 15 && (
+                <button type="button" className="gb-link-btn" style={{ marginTop: 8 }} onClick={() => setShowAll((v) => !v)}>
+                  {showAll ? 'Show latest 15 weeks' : `Show all ${weeks.length} weeks (${trades.length} trades)`}
                 </button>
               )}
             </section>
