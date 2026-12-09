@@ -4,6 +4,7 @@ import StrategiesPage from '../v2/StrategiesPage';
 import StrategyBuilder from '../v2/StrategyBuilder';
 import BacktestPage from '../v2/BacktestPage';
 import OptionsPage from '../v2/OptionsPage';
+import AlertsPage from '../v2/AlertsPage';
 import StrategyHub from '../StrategyHub';
 import TradingService from '../../services/TradingService';
 import '../../styles/v2.css';
@@ -56,6 +57,8 @@ const Dashboard = ({ onLogout }) => {
     );
   } else if (route.section === 'options') {
     page = <OptionsPage />;
+  } else if (route.section === 'alerts') {
+    page = <AlertsPage />;
   } else if (route.section === 'performance') {
     page = (
       <div className="gb-legacy">
@@ -73,7 +76,7 @@ const Dashboard = ({ onLogout }) => {
     );
   }
 
-  const section = ['backtests', 'options', 'performance'].includes(route.section) ? route.section : 'strategies';
+  const section = ['backtests', 'options', 'performance', 'alerts'].includes(route.section) ? route.section : 'strategies';
 
   return (
     <AppShell section={section} onNavigate={(s) => go(s)} onLogout={onLogout}>

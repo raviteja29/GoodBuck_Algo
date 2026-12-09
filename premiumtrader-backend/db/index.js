@@ -176,6 +176,35 @@ const MIGRATIONS = [
   ALTER TABLE option_levels ADD COLUMN stretch_from_ts INTEGER;
   ALTER TABLE option_levels ADD COLUMN gift_stop REAL;
   `,
+
+  // 8 — user-defined crossover alerts (HMA/SMA vs HMA/SMA) and their history.
+  `
+  CREATE TABLE alerts (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    config          TEXT NOT NULL,          -- JSON { target, timeframe, left, op, right, repeatMin }
+    state           TEXT NOT NULL DEFAULT 'armed' CHECK (state IN ('armed','ringing','off')),
+    contract        TEXT,                   -- JSON contract being watched (options roll)
+    last_candle_ts  INTEGER,                -- newest completed candle already judged
+    snapshot        TEXT,                   -- JSON { ts, close, left, right } at that candle
+    fired           TEXT,                   -- JSON cross that is ringing
+    fired_at        INTEGER,
+    last_sent_at    INTEGER,
+    sent_count      INTEGER NOT NULL DEFAULT 0,
+    error           TEXT,
+    checked_at      INTEGER,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+  );
+  CREATE TABLE alert_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id    TEXT,
+    kind        TEXT NOT NULL,              -- created | fired | on | off | roll | error | deleted
+    message     TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+  CREATE INDEX alert_events_ts ON alert_events(created_at DESC);
+  `,
 ];
 
 export function openDb(file = process.env.DB_PATH || DEFAULT_DB_PATH) {
