@@ -8,7 +8,12 @@
 .gb-al-fired { font-size: 13px; color: var(--gb-orange); }
 .gb-al-error { font-size: 12px; color: var(--gb-red); }
 .gb-al-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.gb-al-line { display: flex; align-items: center; gap: 8px; }
+.gb-al-line { display: inline-flex; align-items: center; gap: 6px; }
+.gb-al-cond { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.gb-al-num { width: 72px; }
+.gb-al-value { width: 120px; font-variant-numeric: tabular-nums; }
+.gb-al-more { margin: 8px 0 4px; padding-left: 16px; }
+.gb-al-more .gb-rows { margin-top: 8px; }
 .gb-al-editor { padding-bottom: 8px; }
 .gb-al-editor .gb-rows + .gb-rows { margin-top: 8px; }
 .gb-al-preview { margin: 4px 0; padding-left: 16px; font-size: 14px; color: var(--gb-text-2); }
