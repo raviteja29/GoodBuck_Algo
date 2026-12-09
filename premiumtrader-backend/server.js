@@ -22,6 +22,7 @@ import { optionsRouter } from './options.js';
 import { ensureIndexHistory } from './similarity.js';
 import { alertsRouter, createAlertEngine, telegramHooks } from './alerts.js';
 import { createTelegram, publicTelegramConfig, saveTelegramConfig } from './telegram.js';
+import { createPush } from './push.js';
 
 // ES module __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
@@ -171,8 +172,10 @@ app.use('/api/options', optionsRouter(db, { verifyToken, dbPath: process.env.DB_
 
 // Crossover alerts -> Telegram (checked on the server, so the app can be closed)
 const telegram = createTelegram(db, telegramHooks(db));
-const alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: () => loadInstruments(false, 'alerts'), telegram });
-app.use('/api/alerts', alertsRouter(db, { verifyToken, engine: alertEngine, telegram, telegramApi: { publicTelegramConfig, saveTelegramConfig } }));
+const push = createPush(db);
+const alertInstruments = () => loadInstruments(false, 'alerts');
+const alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push });
+app.use('/api/alerts', alertsRouter(db, { verifyToken, engine: alertEngine, telegram, push, loadInstruments: alertInstruments, telegramApi: { publicTelegramConfig, saveTelegramConfig } }));
 
 // 3) Define routes after json parser
 app.post('/api/generate_session', async (req, res) => {

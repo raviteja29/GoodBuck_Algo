@@ -1,19 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import AlertService from '../../services/AlertService';
-import { Row, InstrumentPicker } from './StrategyBuilder';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import AlertService, { pushSupported, currentSubscription, enablePush, disablePush } from '../../services/AlertService';
+import { Row } from './StrategyBuilder';
 import '../../styles/alerts.css';
 
-const GIFT = { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' };
-const TIMEFRAMES = [['minute', '1m'], ['3minute', '3m'], ['5minute', '5m'], ['10minute', '10m'], ['15minute', '15m'], ['30minute', '30m'], ['60minute', '60m']];
-const UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX'];
-const OPS = [['>', '> crosses above'], ['<', '< crosses below'], ['=', '= crosses either way']];
+const GIFT = { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX', label: 'GIFT NIFTY' };
+const TIMEFRAMES = [['minute', '1 min'], ['3minute', '3 min'], ['5minute', '5 min'], ['10minute', '10 min'], ['15minute', '15 min'], ['30minute', '30 min'], ['60minute', '1 hour']];
+const WATCH = [['price', 'Price'], ['line', 'Moving average'], ['cross', 'Two averages']];
+const OPS = [['>', 'crosses above'], ['<', 'crosses below'], ['=', 'touches']];
 
 const EMPTY = {
   name: '',
   target: GIFT,
+  watch: 'price',
+  op: '>',
+  value: '',
   timeframe: '15minute',
   left: { type: 'hma', period: 50 },
-  op: '>',
   right: { type: 'hma', period: 130 },
   repeatMin: 5,
 };
@@ -34,6 +36,8 @@ const when = (ms) => {
   }).format(d);
 };
 const lineName = (l) => `${l.type.toUpperCase()} ${l.period}`;
+const targetName = (t) => (t.kind === 'option' ? `${t.underlying} ${t.strike} ${t.type} (nearest expiry)` : t.label || (t.symbol === 'GIFTNIFTY' ? 'GIFT NIFTY' : t.symbol));
+const fmtExpiry = (d) => (d ? new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`)) : '');
 
 function Segmented({ label, options, value, onChange }) {
   return (
@@ -47,19 +51,155 @@ function Segmented({ label, options, value, onChange }) {
 
 function LineInput({ id, label, value, onChange, error }) {
   return (
-    <div className="gb-al-line">
-      <Segmented label={`${label} line type`} options={[['hma', 'HMA'], ['sma', 'SMA']]} value={value.type} onChange={(type) => onChange({ ...value, type })} />
+    <span className="gb-al-line">
+      <select aria-label={`${label} average type`} value={value.type} onChange={(e) => onChange({ ...value, type: e.target.value })}>
+        <option value="hma">HMA</option>
+        <option value="sma">SMA</option>
+      </select>
       <input
         id={id}
         type="number"
         min="2"
         max="500"
-        aria-label={`${label} line period`}
+        className="gb-al-num"
+        aria-label={`${label} average period`}
         aria-invalid={!!error}
         value={value.period}
         onChange={(e) => onChange({ ...value, period: e.target.value === '' ? '' : Number(e.target.value) })}
       />
-    </div>
+    </span>
+  );
+}
+
+const OpSelect = ({ value, onChange }) => (
+  <select aria-label="Condition" value={value} onChange={(e) => onChange(e.target.value)}>
+    {OPS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+  </select>
+);
+
+// ---------- instrument search (like Kite: "nifty 26500 ce", "banknifty dec fut") ----------
+
+function InstrumentSearch({ value, onChange, error }) {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [results, setResults] = useState([]);
+  const [state, setState] = useState('idle');
+  const [active, setActive] = useState(-1);
+  const wrap = useRef(null);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!open || q.length < 2) { setResults([]); return undefined; }
+    setState('loading');
+    const t = setTimeout(async () => {
+      try { setResults(await AlertService.searchInstruments(q)); setState('idle'); setActive(-1); } catch (e) { setState(e.message); }
+    }, 200);
+    return () => clearTimeout(t);
+  }, [query, open]);
+
+  useEffect(() => {
+    const onDoc = (e) => { if (wrap.current && !wrap.current.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, []);
+
+  const choose = (i) => {
+    onChange({ kind: 'instrument', token: i.token, symbol: i.symbol, exchange: i.exchange, label: i.label, ...(i.expiry ? { expiry: i.expiry } : {}) });
+    setQuery('');
+    setOpen(false);
+  };
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') { setOpen(false); return; }
+    if (!open || !results.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(a + 1, results.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
+    else if (e.key === 'Enter' && results.length) { e.preventDefault(); choose(results[Math.max(active, 0)]); }
+  };
+  const hint = [value.exchange, value.expiry ? `expires ${fmtExpiry(value.expiry)}` : null].filter(Boolean).join(' · ');
+
+  return (
+    <Row label="Instrument" hint={hint || 'Index, option of any expiry, future or stock'} error={error} htmlFor="al-inst">
+      <div className="gb-combo" ref={wrap}>
+        <input
+          id="al-inst"
+          type="search"
+          role="combobox"
+          aria-expanded={open && query.trim().length >= 2}
+          aria-controls="al-inst-list"
+          aria-autocomplete="list"
+          autoComplete="off"
+          spellCheck="false"
+          value={open ? query : targetName(value)}
+          placeholder="e.g. nifty 26500 ce"
+          onFocus={() => { setOpen(true); setQuery(''); }}
+          onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+          onKeyDown={onKeyDown}
+        />
+        {open && query.trim().length >= 2 && (
+          <ul id="al-inst-list" role="listbox" className="gb-combo-list">
+            {state === 'loading' && !results.length && <li className="gb-muted">Searching…</li>}
+            {state !== 'loading' && state !== 'idle' && <li className="gb-muted">{state}</li>}
+            {state === 'idle' && !results.length && <li className="gb-muted">No matches. Try “nifty 26500 ce” or “banknifty dec fut”.</li>}
+            {results.map((i, idx) => (
+              <li key={i.token}>
+                <button type="button" role="option" aria-selected={idx === active} onClick={() => choose(i)}>
+                  <span>{i.label}</span>
+                  <span className="gb-muted">{i.expiry ? `${fmtExpiry(i.expiry)} · ` : ''}{i.exchange}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Row>
+  );
+}
+
+// ---------- desktop notifications ----------
+
+function DesktopCard() {
+  const supported = pushSupported();
+  const [on, setOn] = useState(null);
+  const [devices, setDevices] = useState(0);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!supported) return;
+    try {
+      const sub = await currentSubscription();
+      const s = await AlertService.pushStatus(sub?.endpoint);
+      setOn(!!sub && s.thisDevice); setDevices(s.devices);
+    } catch (e) { setMsg({ error: e.message }); }
+  }, [supported]);
+  useEffect(() => { load(); }, [load]);
+
+  const run = async (fn, ok) => {
+    setBusy(true); setMsg(null);
+    try { await fn(); if (ok) setMsg({ ok }); await load(); } catch (e) { setMsg({ error: e.message }); } finally { setBusy(false); }
+  };
+
+  return (
+    <section className="gb-form-group" aria-labelledby="dn-h">
+      <h2 id="dn-h">Desktop notifications</h2>
+      <div className="gb-rows">
+        <Row
+          label={!supported ? 'Not available' : on ? 'On for this computer' : 'Off for this computer'}
+          hint={!supported ? 'This browser can’t show notifications' : `Pop-ups even when the GoodBuck tab is closed, as long as the browser is open${devices ? ` · ${devices} device${devices > 1 ? 's' : ''} on` : ''}`}
+        >
+          {supported && on !== null && (
+            <div className="gb-al-actions">
+              {on && <button type="button" className="gb-pill" disabled={busy} onClick={() => run(AlertService.testPush, 'Test sent. Look for the pop-up.')}>Send test</button>}
+              {on
+                ? <button type="button" className="gb-pill" disabled={busy} onClick={() => run(disablePush)}>Turn off</button>
+                : <button type="button" className="gb-btn gb-btn-primary" disabled={busy} onClick={() => run(enablePush, 'Turned on. Alerts will pop up on this computer.')}>Turn on</button>}
+            </div>
+          )}
+        </Row>
+      </div>
+      {msg?.error && <div className="gb-note gb-note-error" role="alert">{msg.error}</div>}
+      {msg?.ok && <div className="gb-note gb-note-info" role="status">{msg.ok}</div>}
+    </section>
   );
 }
 
@@ -149,13 +289,13 @@ function AlertEditor({ initial, onCancel, onSaved }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const set = (k, v) => { setA((x) => ({ ...x, [k]: v })); setErrors((e) => ({ ...e, [k]: undefined })); };
-  const t = a.target;
-  const setTarget = (patch) => setA((x) => ({ ...x, target: { ...x.target, ...patch } }));
+  const w = a.watch;
 
   const save = async () => {
     setBusy(true); setError(null);
     try {
-      const saved = a.id ? await AlertService.update(a.id, a) : await AlertService.create(a);
+      const body = { ...a, value: a.value === '' ? '' : Number(a.value) };
+      const saved = a.id ? await AlertService.update(a.id, body) : await AlertService.create(body);
       onSaved(saved);
     } catch (e) {
       setError(e.message);
@@ -163,73 +303,67 @@ function AlertEditor({ initial, onCancel, onSaved }) {
     } finally { setBusy(false); }
   };
 
+  const valueInput = (
+    <input
+      type="number"
+      step="any"
+      min="0"
+      className="gb-al-value"
+      aria-label="Price"
+      aria-invalid={!!errors.value}
+      placeholder="26500"
+      value={a.value}
+      onChange={(e) => set('value', e.target.value)}
+    />
+  );
+  const condErr = errors.value || errors.op || errors['left.period'] || errors['right.period'] || errors['left.type'] || errors['right.type'];
+  const opWord = OPS.find(([k]) => k === a.op)?.[1];
+  const tf = TIMEFRAMES.find(([k]) => k === a.timeframe)?.[1];
+
   return (
     <section className="gb-form-group gb-al-editor" aria-labelledby="al-edit-h">
       <h2 id="al-edit-h">{a.id ? 'Edit alert' : 'New alert'}</h2>
       <div className="gb-rows">
-        <Row label="Watch" hint={t.kind === 'option' ? 'Nearest expiry; rolls to the next one after expiry day’s close' : 'Any instrument Kite has, e.g. GIFT NIFTY or NIFTY futures'}>
-          <Segmented
-            label="Watch"
-            options={[['instrument', 'Instrument'], ['option', 'Option']]}
-            value={t.kind}
-            onChange={(kind) => setA((x) => ({ ...x, target: kind === 'option' ? { kind, underlying: 'NIFTY', strike: '', type: 'CE' } : GIFT }))}
-          />
+        <InstrumentSearch value={a.target} onChange={(t) => set('target', t)} error={errors['target.token'] || errors.target} />
+        <Row label="Alert on" error={errors.watch}>
+          <Segmented label="Alert on" options={WATCH} value={w} onChange={(v) => set('watch', v)} />
         </Row>
-        {t.kind === 'instrument' && (
-          <>
-            <InstrumentPicker value={t} onChange={(v) => setA((x) => ({ ...x, target: { kind: 'instrument', ...v } }))} error={errors['target.token'] || errors.target} />
-            {t.token !== GIFT.token && (
-              <Row label="Shortcut"><button type="button" className="gb-pill" onClick={() => setA((x) => ({ ...x, target: GIFT }))}>Use GIFT NIFTY</button></Row>
-            )}
-          </>
-        )}
-        {t.kind === 'option' && (
-          <>
-            <Row label="Underlying" error={errors['target.underlying']} htmlFor="al-und">
-              <select id="al-und" value={t.underlying} onChange={(e) => setTarget({ underlying: e.target.value })}>
-                {UNDERLYINGS.map((u) => <option key={u} value={u}>{u}</option>)}
-              </select>
-            </Row>
-            <Row label="Strike" error={errors['target.strike']} htmlFor="al-strike">
-              <input id="al-strike" type="number" step="50" min="0" placeholder="26500" value={t.strike} onChange={(e) => setTarget({ strike: e.target.value === '' ? '' : Number(e.target.value) })} style={{ width: 110 }} />
-            </Row>
-            <Row label="Type" error={errors['target.type']}>
-              <Segmented label="Option type" options={[['CE', 'CE'], ['PE', 'PE']]} value={t.type} onChange={(type) => setTarget({ type })} />
-            </Row>
-          </>
-        )}
-        <Row label="Timeframe" hint="Checked when each candle closes" error={errors.timeframe}>
-          <Segmented label="Timeframe" options={TIMEFRAMES} value={a.timeframe} onChange={(v) => set('timeframe', v)} />
-        </Row>
-      </div>
-
-      <div className="gb-rows">
-        <Row label="First line" error={errors['left.period'] || errors['left.type']} htmlFor="al-left">
-          <LineInput id="al-left" label="First" value={a.left} onChange={(v) => set('left', v)} error={errors['left.period']} />
-        </Row>
-        <Row label="Condition" hint="Fires once, on the candle where the cross happens" error={errors.op} htmlFor="al-op">
-          <select id="al-op" value={a.op} onChange={(e) => set('op', e.target.value)}>
-            {OPS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-          </select>
-        </Row>
-        <Row label="Second line" error={errors['right.period'] || errors['right.type']} htmlFor="al-right">
-          <LineInput id="al-right" label="Second" value={a.right} onChange={(v) => set('right', v)} error={errors['right.period']} />
-        </Row>
-        <Row label="Remind me every" hint="Keeps sending until you turn the alert off" error={errors.repeatMin} htmlFor="al-rep">
-          <span className="gb-al-actions">
-            <input id="al-rep" type="number" min="1" max="120" value={a.repeatMin} onChange={(e) => set('repeatMin', e.target.value === '' ? '' : Number(e.target.value))} />
-            <span className="gb-row-value">min</span>
+        <Row label="When" error={condErr}>
+          <span className="gb-al-cond">
+            {w === 'price' && <><span className="gb-row-value">Price</span><OpSelect value={a.op} onChange={(v) => set('op', v)} />{valueInput}</>}
+            {w === 'line' && <><LineInput id="al-left" label="Average" value={a.left} onChange={(v) => set('left', v)} error={errors['left.period']} /><OpSelect value={a.op} onChange={(v) => set('op', v)} />{valueInput}</>}
+            {w === 'cross' && <><LineInput id="al-left" label="First" value={a.left} onChange={(v) => set('left', v)} error={errors['left.period']} /><OpSelect value={a.op} onChange={(v) => set('op', v)} /><LineInput id="al-right" label="Second" value={a.right} onChange={(v) => set('right', v)} error={errors['right.period']} /></>}
           </span>
         </Row>
-        <Row label="Name" hint="Optional; we'll name it for you" htmlFor="al-name">
-          <input id="al-name" type="text" value={a.name} placeholder="e.g. GIFT 15m bullish cross" onChange={(e) => set('name', e.target.value)} />
-        </Row>
+        {w !== 'price' && (
+          <Row label="Candles" hint="Checked when each candle closes" error={errors.timeframe} htmlFor="al-tf">
+            <select id="al-tf" value={a.timeframe} onChange={(e) => set('timeframe', e.target.value)}>
+              {TIMEFRAMES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </select>
+          </Row>
+        )}
       </div>
 
+      <details className="gb-details gb-al-more">
+        <summary>More options</summary>
+        <div className="gb-rows">
+          <Row label="Remind me every" hint="Keeps sending until you turn it off" error={errors.repeatMin} htmlFor="al-rep">
+            <span className="gb-al-actions">
+              <input id="al-rep" type="number" min="1" max="120" className="gb-al-num" value={a.repeatMin} onChange={(e) => set('repeatMin', e.target.value === '' ? '' : Number(e.target.value))} />
+              <span className="gb-row-value">min</span>
+            </span>
+          </Row>
+          <Row label="Name" hint="Optional; we'll name it for you" htmlFor="al-name">
+            <input id="al-name" type="text" value={a.name} placeholder="e.g. GIFT breakout" onChange={(e) => set('name', e.target.value)} />
+          </Row>
+        </div>
+      </details>
+
       <p className="gb-al-preview">
-        Alert when <b>{lineName(a.left)}</b> {OPS.find(([k]) => k === a.op)[1].slice(2)} <b>{lineName(a.right)}</b> on{' '}
-        <b>{t.kind === 'option' ? `${t.underlying} ${t.strike || '…'} ${t.type}` : t.symbol === 'GIFTNIFTY' ? 'GIFT NIFTY' : t.symbol}</b>{' '}
-        {TIMEFRAMES.find(([k]) => k === a.timeframe)[1]} candles.
+        Alert when <b>{targetName(a.target)}</b>{' '}
+        {w === 'price' && <>price {opWord} <b>{a.value === '' ? '…' : fmt(Number(a.value))}</b>, within a minute.</>}
+        {w === 'line' && <>{tf} <b>{lineName(a.left)}</b> {opWord} <b>{a.value === '' ? '…' : fmt(Number(a.value))}</b>.</>}
+        {w === 'cross' && <>{tf} <b>{lineName(a.left)}</b> {opWord} <b>{lineName(a.right)}</b>.</>}
       </p>
 
       {error && <div className="gb-note gb-note-error" role="alert">{error}</div>}
@@ -252,7 +386,11 @@ function AlertRow({ a, onChange, onEdit, onDelete }) {
   };
   const s = a.snapshot;
   const c = a.config;
-  const relation = s ? (s.left > s.right ? 'above' : s.left < s.right ? 'below' : 'equal to') : null;
+  const rel = (x, y) => (x > y ? 'above' : x < y ? 'below' : 'at');
+  let now = null;
+  if (s && a.watch === 'price') now = `Last price ${fmt(s.close)} · ${when(s.ts)}`;
+  else if (s && a.watch === 'line' && s.left != null) now = `${lineName(c.left)} ${fmt(s.left)} is ${rel(s.left, c.value)} ${fmt(c.value)} · candle ${when(s.ts)}`;
+  else if (s && s.left != null) now = `${lineName(c.left)} ${fmt(s.left)} is ${rel(s.left, s.right)} ${lineName(c.right)} ${fmt(s.right)} · candle ${when(s.ts)}`;
 
   return (
     <div className={`gb-al-row${a.state === 'ringing' ? ' is-ringing' : ''}`}>
@@ -261,18 +399,14 @@ function AlertRow({ a, onChange, onEdit, onDelete }) {
           <span className="gb-al-name">{a.name}</span>
           <span className={`gb-badge ${STATE[a.state].cls}`}>{STATE[a.state].label}</span>
         </div>
-        <span className="gb-strat-meta">{a.target} · {a.timeframeLabel} · {a.rule}</span>
+        <span className="gb-strat-meta">{a.target}{a.timeframeLabel ? ` · ${a.timeframeLabel}` : ''} · {a.rule}</span>
         {a.state === 'ringing' && a.fired && (
           <span className="gb-al-fired">
-            Crossed {a.fired.direction} at {when(a.fired.ts)} · close {fmt(a.fired.close)} · sent {a.sentCount}×
+            {a.firedText} at {when(a.fired.ts)} · close {fmt(a.fired.close)} · sent {a.sentCount}×
             {a.nextReminderAt ? `, next at ${when(a.nextReminderAt)}` : ''}
           </span>
         )}
-        {a.state !== 'ringing' && s && (
-          <span className="gb-strat-meta">
-            {lineName(c.left)} {fmt(s.left)} is {relation} {lineName(c.right)} {fmt(s.right)} · candle {when(s.ts)}
-          </span>
-        )}
+        {a.state !== 'ringing' && now && <span className="gb-strat-meta">{now}</span>}
         {a.error && a.state !== 'off' && <span className="gb-al-error">{a.error}</span>}
         {err && <span className="gb-al-error" role="alert">{err}</span>}
       </div>
@@ -333,7 +467,7 @@ const AlertsPage = () => {
       <div className="gb-page-head">
         <div>
           <h1 className="gb-title">Alerts</h1>
-          <p className="gb-subtitle">Telegram alerts when two moving averages cross. Checked on the server at every candle close, so the app can be closed.</p>
+          <p className="gb-subtitle">Alerts on a price or a moving average, sent to Telegram and as desktop pop-ups. Checked on the server, so the app can be closed.</p>
         </div>
         {!editing && (
           <button type="button" className="gb-btn gb-btn-primary" onClick={() => setEditing({ ...EMPTY })}>
@@ -344,7 +478,7 @@ const AlertsPage = () => {
       </div>
 
       {ringing > 0 && (
-        <div className="gb-note gb-note-warn" role="status"><b>{ringing} alert{ringing > 1 ? 's are' : ' is'} ringing</b><span>Turn it off here or with the button under the Telegram message.</span></div>
+        <div className="gb-note gb-note-warn" role="status"><b>{ringing} alert{ringing > 1 ? 's are' : ' is'} ringing</b><span>Turn it off here, on the pop-up, or with the button under the Telegram message.</span></div>
       )}
 
       {editing && (
@@ -363,7 +497,7 @@ const AlertsPage = () => {
           {alerts === null && <div className="gb-empty"><p>Loading alerts…</p></div>}
           {alerts?.length === 0 && !error && (
             <div className="gb-empty">
-              <p>No alerts yet. Try GIFT NIFTY 15m, HMA 50 crosses above HMA 130.</p>
+              <p>No alerts yet. Try GIFT NIFTY price crosses above 26500.</p>
               <button type="button" className="gb-btn gb-btn-primary" onClick={() => setEditing({ ...EMPTY })}>Create your first alert</button>
             </div>
           )}
@@ -373,7 +507,7 @@ const AlertsPage = () => {
               <AlertRow
                 a={a}
                 onChange={replace}
-                onEdit={(x) => setEditing({ id: x.id, name: x.name, ...x.config })}
+                onEdit={(x) => setEditing({ ...EMPTY, id: x.id, name: x.name, ...x.config, watch: x.watch, value: x.config.value ?? '' })}
                 onDelete={remove}
               />
             </React.Fragment>
@@ -381,7 +515,11 @@ const AlertsPage = () => {
         </div>
       </section>
 
-      <TelegramCard />
+      <section aria-labelledby="al-where" className="gb-section">
+        <div className="gb-section-head"><h2 id="al-where" className="gb-h2">Where alerts go</h2></div>
+        <DesktopCard />
+        <TelegramCard />
+      </section>
 
       {events.length > 0 && (
         <section aria-labelledby="al-ev" className="gb-section">

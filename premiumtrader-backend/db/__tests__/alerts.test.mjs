@@ -4,8 +4,9 @@ import { openDb, setMeta } from '../index.js';
 import { saveKiteSession } from '../../kiteSession.js';
 import {
   validateAlert, findCrosses, resolveOption, completedCandles, lookbackDays,
-  createAlertEngine, telegramHooks, setAlertState,
+  createAlertEngine, telegramHooks, setAlertState, findPriceHits, searchInstruments, alertsRouter,
 } from '../../alerts.js';
+import { createPush, offSignature, saveSubscription } from '../../push.js';
 import { createTelegram } from '../../telegram.js';
 import { computeTrendSeries } from '../../strategy/indicators.js';
 
@@ -151,4 +152,121 @@ test('telegram: "Turn off" button from the right chat turns the alert off', asyn
   await tg.pollOnce(0);
   assert.equal(db.prepare('SELECT state FROM alerts').get().state, 'off');
   assert.deepEqual(calls, ['getUpdates', 'answerCallbackQuery', 'editMessageReplyMarkup', 'answerCallbackQuery']);
+});
+
+const ohlc = (time, o, h, l, c) => ({ time, open: o, high: h, low: l, close: c, volume: 0 });
+
+test('validation: price and line alerts', () => {
+  const gift = { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' };
+  const p = validateAlert({ target: gift, watch: 'price', op: '>', value: '26500', timeframe: '15minute' });
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.value.name, 'GIFT NIFTY: Price crosses above 26,500');
+  assert.deepEqual(p.value.config, { target: gift, watch: 'price', timeframe: 'minute', op: '>', value: 26500, repeatMin: 5 });
+
+  const l = validateAlert({ target: gift, watch: 'line', timeframe: '15minute', left: { type: 'hma', period: 50 }, op: '=', value: 26500 });
+  assert.deepEqual(l.errors, []);
+  assert.equal(l.value.name, 'GIFT NIFTY 15m: HMA 50 touches 26,500');
+
+  const opt = validateAlert({ target: { kind: 'instrument', token: 5, symbol: 'NIFTY26D1626500CE', exchange: 'NFO', label: 'NIFTY 16 DEC 26500 CE', expiry: '2026-12-16' }, watch: 'price', op: '<', value: 80 });
+  assert.equal(opt.value.name, 'NIFTY 16 DEC 26500 CE: Price crosses below 80');
+  assert.equal(opt.value.config.target.expiry, '2026-12-16');
+
+  assert.deepEqual(validateAlert({ target: gift, watch: 'price', op: '>', value: '' }).errors.map((e) => e.field), ['value']);
+  assert.deepEqual(validateAlert({ target: gift, watch: 'nope', op: '>' }).errors.map((e) => e.field), ['watch']);
+});
+
+test('price hits: high/low count, gaps count, touch fires either way', () => {
+  const M = 60000;
+  const c = [ohlc(0, 100, 100, 100, 100), ohlc(M, 100, 104, 99, 101), ohlc(2 * M, 101, 102, 97, 98), ohlc(3 * M, 110, 111, 109, 110)];
+  assert.deepEqual(findPriceHits(c, 103, '>').map((h) => h.ts / M), [1, 3]); // spike to 104, then gap from 98 to 110
+  assert.deepEqual(findPriceHits(c, 98, '<').map((h) => h.ts / M), [2]);
+  assert.deepEqual(findPriceHits(c, 100, '=').map((h) => [h.ts / M, h.direction]), [[1, 'touch'], [2, 'below'], [3, 'above']]); // the gap from 98 to 110 passes 100
+  assert.equal(findPriceHits(c, 103, '>', M).length, 1);
+});
+
+test('search: words in any order like Kite; expired contracts and stray options left out', () => {
+  const now = IST(2026, 12, 9, 10, 0);
+  const list = [
+    { instrument_token: 256265, tradingsymbol: 'NIFTY 50', name: 'NIFTY 50', exchange: 'NSE', segment: 'INDICES', instrument_type: 'EQ' },
+    { instrument_token: 260105, tradingsymbol: 'NIFTY BANK', name: 'NIFTY BANK', exchange: 'NSE', segment: 'INDICES', instrument_type: 'EQ' },
+    { instrument_token: 291849, tradingsymbol: 'GIFT NIFTY', name: 'GIFT NIFTY', exchange: 'NSEIX', segment: 'NSEIX', instrument_type: 'EQ' },
+    { instrument_token: 11, tradingsymbol: 'NIFTY26DECFUT', name: 'NIFTY', exchange: 'NFO', segment: 'NFO-FUT', instrument_type: 'FUT', expiry: new Date('2026-12-29') },
+    { instrument_token: 12, tradingsymbol: 'NIFTY26D1626500CE', name: 'NIFTY', exchange: 'NFO', segment: 'NFO-OPT', instrument_type: 'CE', strike: 26500, expiry: new Date('2026-12-16') },
+    { instrument_token: 13, tradingsymbol: 'NIFTY26D2326500CE', name: 'NIFTY', exchange: 'NFO', segment: 'NFO-OPT', instrument_type: 'CE', strike: 26500, expiry: new Date('2026-12-23') },
+    { instrument_token: 14, tradingsymbol: 'NIFTY26D0226500CE', name: 'NIFTY', exchange: 'NFO', segment: 'NFO-OPT', instrument_type: 'CE', strike: 26500, expiry: new Date('2026-12-02') },
+    { instrument_token: 15, tradingsymbol: 'NIFTY26D1626500PE', name: 'NIFTY', exchange: 'NFO', segment: 'NFO-OPT', instrument_type: 'PE', strike: 26500, expiry: new Date('2026-12-16') },
+    { instrument_token: 16, tradingsymbol: 'BANKNIFTY26DEC52000CE', name: 'BANKNIFTY', exchange: 'NFO', segment: 'NFO-OPT', instrument_type: 'CE', strike: 52000, expiry: new Date('2026-12-29') },
+  ];
+  const ce = searchInstruments(list, 'nifty 26500 ce', { now });
+  assert.deepEqual(ce.map((x) => x.label), ['NIFTY 16 DEC 26500 CE', 'NIFTY 23 DEC 26500 CE']);
+  assert.equal(searchInstruments(list, 'ce 26500 nifty 23', { now })[0].token, 13);
+  assert.deepEqual(searchInstruments(list, 'nifty dec fut', { now }).map((x) => x.label), ['NIFTY DEC FUT']);
+  const plain = searchInstruments(list, 'nifty', { now }).map((x) => x.label);
+  assert.equal(plain[0], 'NIFTY 50');
+  assert.ok(!plain.some((l) => l.endsWith('CE') || l.endsWith('PE')), 'no options until a strike or CE/PE is typed');
+  assert.equal(searchInstruments(list, 'gift', { now })[0].label, 'GIFT NIFTY');
+});
+
+test('engine: price alert on 1m candles fires on a spike past the level', async () => {
+  const { db, engine, sent, t0, setRows } = setup();
+  const M = 60000;
+  let rows = [];
+  const kite = { getHistoricalData: async () => rows.map((r) => ({ date: new Date(r.time), open: r.open, high: r.high, low: r.low, close: r.close })) };
+  void setRows;
+  const e2 = createAlertEngine(db, { kiteFor: () => kite, loadInstruments: async () => [], telegram: { send: async (text) => { sent.push({ text }); } }, log: { error() {} } });
+  void engine;
+  const cfg = validateAlert({ target: { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' }, watch: 'price', op: '>', value: 26500 }).value.config;
+  db.prepare("UPDATE alerts SET config = ? WHERE id = 'a1'").run(JSON.stringify(cfg));
+  rows = [ohlc(t0, 26480, 26490, 26470, 26485), ohlc(t0 + M, 26485, 26495, 26480, 26490)];
+  let a = await e2.check('a1', t0 + 2 * M + 6000);
+  assert.equal(a.state, 'armed');
+  rows.push(ohlc(t0 + 2 * M, 26490, 26502, 26488, 26495)); // spikes to 26502, closes below
+  a = await e2.check('a1', t0 + 3 * M + 6000);
+  assert.equal(a.state, 'ringing');
+  assert.match(sent[0].text, /Price crossed above 26,500/);
+  assert.match(sent[0].text, /high 26,502/);
+});
+
+test('engine: an expired contract turns its alert off', async () => {
+  const { db, engine } = setup();
+  const cfg = validateAlert({ target: { kind: 'instrument', token: 12, symbol: 'X', exchange: 'NFO', label: 'NIFTY 2 DEC 26500 CE', expiry: '2026-12-02' }, watch: 'price', op: '>', value: 80 }).value.config;
+  db.prepare("UPDATE alerts SET config = ? WHERE id = 'a1'").run(JSON.stringify(cfg));
+  const a = await engine.check('a1', IST(2026, 12, 8, 10, 0));
+  assert.equal(a.state, 'off');
+});
+
+test('delivery: desktop push alone is enough; dead browsers are forgotten', async () => {
+  const db = openDb(':memory:');
+  const calls = [];
+  const sendNotification = async (sub, payload) => {
+    calls.push({ endpoint: sub.endpoint, payload: JSON.parse(payload) });
+    if (sub.endpoint.endsWith('/gone')) { const e = new Error('gone'); e.statusCode = 410; throw e; }
+  };
+  const push = createPush(db, { sendNotification, log: { warn() {} } });
+  await assert.rejects(push.send({ title: 't', body: 'b' }), /not turned on/);
+  saveSubscription(db, { endpoint: 'https://push.example/ok', keys: { p256dh: 'p', auth: 'a' } });
+  saveSubscription(db, { endpoint: 'https://push.example/gone', keys: { p256dh: 'p', auth: 'a' } });
+  assert.equal(await push.send({ title: 't', body: 'b', alertId: 'a1' }), 1);
+  assert.equal(push.count(), 1);
+  assert.equal(calls[0].payload.sig, offSignature(db, 'a1'));
+
+  const telegram = { send: async () => { throw new Error('Telegram is not set up'); } };
+  const engine = createAlertEngine(db, { kiteFor: () => ({}), telegram, push, log: { error() {} } });
+  assert.deepEqual(await engine.notify('x', { title: 'x', body: 'x' }), { sent: 1, error: null });
+  const none = createAlertEngine(db, { kiteFor: () => ({}), telegram, push: null, log: { error() {} } });
+  assert.match((await none.notify('x', { title: 'x', body: 'x' })).error, /Nowhere to send/);
+});
+
+test('notification "Turn off" button needs the right signature', async () => {
+  const { db } = setup();
+  db.prepare("UPDATE alerts SET state = 'ringing'").run();
+  const router = alertsRouter(db, { verifyToken: null, engine: {}, telegram: {}, telegramApi: {} });
+  const call = (body) => new Promise((resolve) => {
+    const res = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(d) { resolve({ status: this.statusCode, d }); } };
+    router.handle({ method: 'POST', url: '/push/off', body, headers: {} }, res, () => resolve({ status: 404 }));
+  });
+  assert.equal((await call({ id: 'a1', sig: 'bad' })).status, 403);
+  assert.equal(db.prepare('SELECT state FROM alerts').get().state, 'ringing');
+  assert.equal((await call({ id: 'a1', sig: offSignature(db, 'a1') })).status, 200);
+  assert.equal(db.prepare('SELECT state FROM alerts').get().state, 'off');
 });

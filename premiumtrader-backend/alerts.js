@@ -1,11 +1,12 @@
-// /api/alerts - crossover alerts on any instrument or an auto-rolling option.
+// /api/alerts - price, line and crossover alerts on any Kite instrument
+// (indices, options of any expiry, futures, stocks) or an auto-rolling option.
 //
-// An alert compares two lines (HMA or SMA, any periods) on one instrument and
-// timeframe, e.g. GIFT NIFTY 15m HMA 50 > HMA 130, or NIFTY 26500 CE 5m HMA 50 > SMA 200.
-//   '>'  fires when the left line crosses above the right line
-//   '<'  fires when it crosses below
-//   '='  fires on a cross either way
-// Crosses are judged on completed candles only. When one fires the alert starts
+// Three kinds (config.watch):
+//   price  GIFT NIFTY price crosses above 26500       (1-minute candles: high / low, so spikes count)
+//   line   GIFT NIFTY 15m HMA 50 crosses below 26500
+//   cross  GIFT NIFTY 15m HMA 50 crosses above HMA 130  (alerts saved before `watch` existed)
+//   '>'  crosses above   '<'  crosses below   '='  touches (either way)
+// Judged on completed candles only. When one fires the alert starts
 // ringing: Telegram gets it again every `repeatMin` minutes until it is turned
 // off (in the app, with the button under the Telegram message, or /off).
 // Turning it back on re-arms it from the next candle; a cross that happened
@@ -22,6 +23,7 @@ import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { computeTrendSeries, trendWarmup, INDICATOR_TYPES } from './strategy/indicators.js';
 import { getMeta, setMeta } from './db/index.js';
 import { escapeHtml } from './telegram.js';
+import { vapidKeys, validSubscription, saveSubscription, removeSubscription, hasSubscription, checkOffSignature } from './push.js';
 
 export const ALERT_TIMEFRAMES = { minute: 1, '3minute': 3, '5minute': 5, '10minute': 10, '15minute': 15, '30minute': 30, '60minute': 60 };
 export const OPS = ['>', '<', '='];
@@ -29,7 +31,10 @@ export const OPTION_UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY
 export const GIFT_NIFTY = { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' };
 
 const LINE = { hma: 'HMA', sma: 'SMA' };
-const OP_WORDS = { '>': 'crosses above', '<': 'crosses below', '=': 'crosses' };
+const OP_WORDS = { '>': 'crosses above', '<': 'crosses below', '=': 'touches' };
+export const WATCHES = ['price', 'line', 'cross'];
+export const watchOf = (c) => c.watch || 'cross';
+const PRICE_TF = 'minute';
 const IST_OFFSET_MS = 330 * 60000;
 const CLOSE_GRACE_MS = 5000;   // let Kite settle a candle before asking for it
 const RETRY_MS = 60000;        // no new candle yet / transient error
@@ -51,11 +56,19 @@ export function timeIST(ms, now = Date.now()) {
 // ---------- config ----------
 
 const lineText = (l) => `${LINE[l.type]} ${l.period}`;
-export const ruleText = (c) => `${lineText(c.left)} ${OP_WORDS[c.op]} ${lineText(c.right)}`;
+const level = (v) => (Number.isFinite(v) ? v.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '-');
+export function ruleText(c) {
+  const w = watchOf(c);
+  if (w === 'price') return `Price ${OP_WORDS[c.op]} ${level(c.value)}`;
+  if (w === 'line') return `${lineText(c.left)} ${OP_WORDS[c.op]} ${level(c.value)}`;
+  return `${lineText(c.left)} ${OP_WORDS[c.op]} ${lineText(c.right)}`;
+}
 export function targetText(t, contract) {
   if (t.kind === 'option') return `${t.underlying} ${t.strike} ${t.type}${contract?.symbol ? ` (${contract.symbol})` : ''}`;
+  if (t.label) return t.label;
   return t.symbol === 'GIFTNIFTY' ? 'GIFT NIFTY' : t.symbol;
 }
+const timeframeText = (c) => (watchOf(c) === 'price' ? '' : ` ${tfLabel(c.timeframe)}`);
 
 export function validateAlert(input = {}) {
   const errors = [];
@@ -72,9 +85,13 @@ export function validateAlert(input = {}) {
     const token = Number(t.token);
     if (!Number.isInteger(token) || token <= 0) err('target.token', 'Pick an instrument');
     target = { kind: 'instrument', token, symbol: String(t.symbol || token), exchange: String(t.exchange || '') };
+    if (t.label) target.label = String(t.label).slice(0, 60);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(t.expiry || ''))) target.expiry = String(t.expiry);
   } else err('target', 'Pick an instrument or an option');
 
-  const timeframe = input.timeframe || '15minute';
+  const watch = input.watch === undefined ? 'cross' : input.watch;
+  if (!WATCHES.includes(watch)) err('watch', 'Pick price, line or two lines');
+  const timeframe = watch === 'price' ? PRICE_TF : input.timeframe || '15minute';
   if (!ALERT_TIMEFRAMES[timeframe]) err('timeframe', 'Pick a timeframe');
   const line = (l = {}, field) => {
     const period = Number(l.period);
@@ -82,25 +99,31 @@ export function validateAlert(input = {}) {
     if (!Number.isInteger(period) || period < 2 || period > 500) err(`${field}.period`, 'Period must be a whole number from 2 to 500');
     return { type: l.type, period };
   };
-  const left = line(input.left, 'left');
-  const right = line(input.right, 'right');
-  if (left.type === right.type && left.period === right.period) err('right.period', 'The two lines are the same');
+  const left = watch === 'line' || watch === 'cross' ? line(input.left, 'left') : null;
+  const right = watch === 'cross' ? line(input.right, 'right') : null;
+  if (left && right && left.type === right.type && left.period === right.period) err('right.period', 'The two lines are the same');
+  let value = null;
+  if (watch === 'price' || watch === 'line') {
+    value = input.value === '' || input.value == null ? NaN : Number(input.value);
+    if (!(value > 0)) err('value', 'Enter a price, e.g. 26500');
+  }
   const op = input.op;
-  if (!OPS.includes(op)) err('op', 'Pick >, < or =');
+  if (!OPS.includes(op)) err('op', 'Pick crosses above, crosses below or touches');
   const repeatMin = input.repeatMin === undefined || input.repeatMin === '' ? 5 : Number(input.repeatMin);
   if (!Number.isInteger(repeatMin) || repeatMin < 1 || repeatMin > 120) err('repeatMin', 'Repeat every 1 to 120 minutes');
 
-  const config = { target, timeframe, left, op, right, repeatMin };
+  const config = { target, watch, timeframe, ...(left ? { left } : {}), op, ...(right ? { right } : {}), ...(value != null ? { value } : {}), repeatMin };
   const name = String(input.name || '').trim().slice(0, 80)
-    || (target && !errors.length ? `${targetText(target)} ${tfLabel(timeframe)}: ${ruleText(config)}` : '');
+    || (target && !errors.length ? `${targetText(target)}${timeframeText(config)}: ${ruleText(config)}` : '');
   return { errors, value: { name, config } };
 }
 
 // ---------- pure helpers (tested) ----------
 
 /** Calendar days of history to load so both lines are warmed up. */
-export function lookbackDays({ timeframe, left, right }) {
-  const bars = Math.max(trendWarmup(left.type, left.period), trendWarmup(right.type, right.period)) + 5;
+export function lookbackDays({ watch, timeframe, left, right }) {
+  if (watch === 'price') return 4; // only the previous 1m candle matters; covers a weekend
+  const bars = Math.max(trendWarmup(left.type, left.period), right ? trendWarmup(right.type, right.period) : 0) + 5;
   const tradingDays = Math.ceil((bars * ALERT_TIMEFRAMES[timeframe]) / 375); // NSE session = 375 minutes
   return Math.ceil(tradingDays * 1.5) + 4; // weekends and holidays
 }
@@ -128,6 +151,27 @@ export function findCrosses(candles, L, R, op, afterTs = -Infinity) {
   return out;
 }
 
+/**
+ * Price hits on 1-minute candles newer than `afterTs`, oldest first. A candle's
+ * high / low count (so a quick spike fires) and so does a gap past the level
+ * (measured from the previous close).
+ */
+export function findPriceHits(candles, value, op, afterTs = -Infinity) {
+  const out = [];
+  for (let i = 1; i < candles.length; i += 1) {
+    const c = candles[i];
+    if (c.time <= afterTs) continue;
+    const prev = candles[i - 1].close;
+    const up = prev < value && c.high >= value;
+    const down = prev > value && c.low <= value;
+    const touch = up || down || (c.low <= value && c.high >= value);
+    if ((op === '>' && up) || (op === '<' && down) || (op === '=' && touch)) {
+      out.push({ ts: c.time, close: c.close, high: c.high, low: c.low, value, direction: up ? 'above' : down ? 'below' : 'touch' });
+    }
+  }
+  return out;
+}
+
 /** Nearest-expiry contract for an option target; rolls after 15:30 IST on expiry day. */
 export function resolveOption(instruments, { underlying, strike, type }, now = Date.now()) {
   const today = todayIST(now);
@@ -137,6 +181,72 @@ export function resolveOption(instruments, { underlying, strike, type }, now = D
     .map((i) => ({ token: Number(i.instrument_token), symbol: i.tradingsymbol, exchange: i.exchange, expiry: isoDay(i.expiry) }))
     .filter((c) => c.expiry > today || (c.expiry === today && !closed))
     .sort((a, b) => a.expiry.localeCompare(b.expiry))[0] || null;
+}
+
+// ---------- instrument search (like Kite's) ----------
+
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const SEARCH_EXCHANGES = new Set(['NSE', 'BSE', 'NFO', 'BFO', 'NSEIX', 'MCX']);
+const KIND_RANK = { index: 0, equity: 1, future: 2, option: 3 };
+
+/** One Kite instrument row → what the alert picker shows and saves. */
+export function describeInstrument(i) {
+  const type = i.instrument_type;
+  const expiry = i.expiry ? isoDay(i.expiry) : '';
+  const token = Number(i.instrument_token);
+  const kind = type === 'CE' || type === 'PE' ? 'option' : type === 'FUT' ? 'future'
+    : i.segment === 'INDICES' || token === GIFT_NIFTY.token ? 'index' : 'equity';
+  const d = expiry ? new Date(`${expiry}T00:00:00Z`) : null;
+  const mon = d ? MONTHS[d.getUTCMonth()] : '';
+  const day = d ? d.getUTCDate() : null;
+  const strike = Number(i.strike) || 0;
+  const label = kind === 'option' ? `${i.name} ${day} ${mon} ${strike} ${type}`
+    : kind === 'future' ? `${i.name} ${mon} FUT`
+      : token === GIFT_NIFTY.token ? 'GIFT NIFTY' : i.tradingsymbol;
+  return { token, symbol: i.tradingsymbol, exchange: i.exchange, name: i.name || '', label, kind, expiry: expiry || null, strike: strike || null, type, mon, day };
+}
+
+/**
+ * Words in any order, like Kite: "nifty 26500 ce", "nifty dec fut", "banknifty 16 dec 52000 pe".
+ * Expired contracts are left out. Options only show up once a strike or CE/PE is typed
+ * (otherwise thousands of them would bury the index and futures).
+ */
+export function searchInstruments(list, query, { now = Date.now(), limit = 40 } = {}) {
+  const words = String(query || '').toUpperCase().replace(/[^A-Z0-9.& -]/g, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const today = todayIST(now);
+  const Q = words.join(' ');
+  const w0 = words[0];
+  const wantsOptions = words.some((w) => w === 'CE' || w === 'PE' || /^\d+$/.test(w));
+  const out = [];
+  for (const raw of list || []) {
+    if (!raw?.tradingsymbol || !SEARCH_EXCHANGES.has(raw.exchange)) continue;
+    const i = describeInstrument(raw);
+    if (i.expiry && i.expiry < today) continue;
+    const sym = i.symbol.toUpperCase();
+    const name = i.name.toUpperCase();
+    const labelWords = i.label.toUpperCase().split(' ');
+    const ok = words.every((w) => {
+      if (/^\d+(\.\d+)?$/.test(w)) {
+        const n = Number(w);
+        return i.strike === n || i.day === n || (i.kind !== 'option' && sym.includes(w));
+      }
+      return sym.includes(w) || name.startsWith(w) || labelWords.some((x) => x.startsWith(w));
+    });
+    if (!ok || (i.kind === 'option' && !wantsOptions)) continue;
+    const tier = sym === Q || i.label.toUpperCase() === Q ? 0
+      : name === w0 || sym === w0 || (i.kind === 'index' && words.length === 1 && sym.startsWith(w0)) ? 1
+        : sym.startsWith(w0) || name.startsWith(w0) ? 2 : 3;
+    out.push({ i, score: [tier, KIND_RANK[i.kind], i.expiry || '', i.strike || 0, sym] });
+  }
+  out.sort((a, b) => {
+    for (let k = 0; k < a.score.length; k += 1) {
+      if (a.score[k] < b.score[k]) return -1;
+      if (a.score[k] > b.score[k]) return 1;
+    }
+    return 0;
+  });
+  return out.slice(0, limit).map(({ i }) => ({ token: i.token, symbol: i.symbol, exchange: i.exchange, label: i.label, kind: i.kind, expiry: i.expiry, strike: i.strike, type: i.type }));
 }
 
 // ---------- storage ----------
@@ -150,8 +260,10 @@ export function toPublic(row, now = Date.now()) {
   const contract = P(row.contract);
   return {
     id: row.id, name: row.name, config, state: row.state, contract,
-    target: targetText(config.target, contract), rule: ruleText(config), timeframeLabel: tfLabel(config.timeframe),
+    watch: watchOf(config), target: targetText(config.target, contract), rule: ruleText(config),
+    timeframeLabel: watchOf(config) === 'price' ? null : tfLabel(config.timeframe),
     lastCandleTs: row.last_candle_ts, snapshot: P(row.snapshot), fired: P(row.fired),
+    firedText: row.fired ? firedText(config, P(row.fired)) : null,
     firedAt: row.fired_at, lastSentAt: row.last_sent_at, sentCount: row.sent_count,
     error: row.error, checkedAt: row.checked_at, createdAt: row.created_at, updatedAt: row.updated_at,
     nextReminderAt: row.state === 'ringing' && row.last_sent_at ? Math.max(now, row.last_sent_at + config.repeatMin * 60000) : null,
@@ -181,20 +293,46 @@ export function setAlertState(db, id, on, now = Date.now()) {
 
 // ---------- engine ----------
 
+/** What happened, in words: "Price crossed above 26,500", "HMA 50 touched 26,500". */
+export function firedText(c, f) {
+  const w = watchOf(c);
+  const what = w === 'price' ? 'Price' : lineText(c.left);
+  const to = w === 'cross' ? lineText(c.right) : level(c.value);
+  return f.direction === 'touch' ? `${what} touched ${to}` : `${what} crossed ${f.direction} ${to}`;
+}
+
+function firedDetail(c, f) {
+  const w = watchOf(c);
+  if (w === 'price') return `${timeIST(f.ts)} IST · high ${num(f.high)} · low ${num(f.low)} · close ${num(f.close)}`;
+  const lines = w === 'cross' ? `${lineText(c.left)}: ${num(f.left)} · ${lineText(c.right)}: ${num(f.right)}` : `${lineText(c.left)}: ${num(f.left)}`;
+  return `${tfLabel(c.timeframe)} candle ${timeIST(f.ts)} IST · close ${num(f.close)} · ${lines}`;
+}
+
 export function alertMessage(row, { reminder = 0 } = {}) {
   const c = P(row.config);
   const f = P(row.fired);
   const contract = P(row.contract);
   const head = reminder ? `⏰ <b>Reminder ${reminder}</b> · ` : '🔔 ';
-  const crossed = `${lineText(c.left)} crossed ${f.direction} ${lineText(c.right)}`;
   return [
-    `${head}<b>${escapeHtml(targetText(c.target, contract))} · ${tfLabel(c.timeframe)}</b>`,
-    escapeHtml(crossed),
-    `Candle ${timeIST(f.ts)} IST · close ${num(f.close)}`,
-    `${lineText(c.left)}: ${num(f.left)} · ${lineText(c.right)}: ${num(f.right)}`,
+    `${head}<b>${escapeHtml(targetText(c.target, contract))}${timeframeText(c)}</b>`,
+    escapeHtml(firedText(c, f)),
+    escapeHtml(firedDetail(c, f)),
     `<i>Repeats every ${c.repeatMin} min until you turn it off.</i>`,
   ].join('\n');
 }
+
+/** The same alert as a desktop notification. */
+export function pushMessage(row, { reminder = 0 } = {}) {
+  const c = P(row.config);
+  const f = P(row.fired);
+  return {
+    title: `${reminder ? `⏰ Reminder ${reminder} · ` : '🔔 '}${targetText(c.target, P(row.contract))}${timeframeText(c)}`,
+    body: `${firedText(c, f)}\n${firedDetail(c, f)}`,
+    alertId: row.id,
+  };
+}
+
+const NOT_SET_UP = /not set up|not turned on/i;
 
 /**
  * @param {object} db
@@ -203,20 +341,32 @@ export function alertMessage(row, { reminder = 0 } = {}) {
  *   loadInstruments() => Promise<Kite instrument rows>   (only for option targets)
  *   telegram: { send(text, { alertId, silent }) }
  */
-export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, log = console } = {}) {
+export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, log = console } = {}) {
   const nextCheck = new Map(); // alert id -> epoch ms
   let running = false;
   let timer = null;
 
+  /** Send to Telegram and desktop notifications; fine as long as one of them got it. */
+  async function notify(telegramText, pushMsg, { alertId = null, silent = false } = {}) {
+    const results = await Promise.allSettled([
+      telegram ? telegram.send(telegramText, { alertId, silent }) : Promise.reject(new Error('Telegram is not set up')),
+      push ? push.send(pushMsg) : Promise.reject(new Error('Desktop notifications are not turned on')),
+    ]);
+    const names = ['Telegram', 'Desktop'];
+    const sent = results.filter((r) => r.status === 'fulfilled').length;
+    const failed = results.map((r, i) => (r.status === 'rejected' ? { name: names[i], message: r.reason?.message || String(r.reason) } : null)).filter(Boolean);
+    // A channel that isn't set up is only an error when nothing was set up at all.
+    const real = failed.filter((f) => !NOT_SET_UP.test(f.message));
+    const error = !sent && !real.length ? 'Nowhere to send it: connect Telegram or turn on desktop notifications'
+      : real.length ? real.map((f) => `${f.name}: ${f.message}`).join(' · ') : null;
+    return { sent, error };
+  }
+
   async function deliver(id, now, reminder) {
     const row = getRow(db, id);
-    try {
-      await telegram.send(alertMessage(row, { reminder }), { alertId: id });
-      patch(db, id, { last_sent_at: now, sent_count: row.sent_count + 1, error: null });
-    } catch (e) {
-      // Still ringing in the app; the next tick tries Telegram again.
-      patch(db, id, { last_sent_at: now, error: `Telegram: ${e.message}` });
-    }
+    const { sent, error } = await notify(alertMessage(row, { reminder }), pushMessage(row, { reminder }), { alertId: id });
+    // Still ringing in the app either way; the next reminder tries again.
+    patch(db, id, { last_sent_at: now, sent_count: row.sent_count + (sent ? 1 : 0), error });
   }
 
   /** Fetch candles and judge the newest completed ones. Returns the fresh row. */
@@ -233,6 +383,15 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, log 
 
     const session = loadKiteSession(db, now);
     if (!session) return fail('Waiting for Kite login', NO_LOGIN_RETRY_MS);
+
+    const w = watchOf(cfg);
+    const today = todayIST(now);
+    const exp = cfg.target.expiry;
+    if (exp && (exp < today || (exp === today && istMinutes(now) >= 15 * 60 + 30))) {
+      patch(db, id, { state: 'off', error: null, updated_at: now });
+      logEvent(db, id, 'off', `${row.name}: turned off, the contract expired on ${exp}`, now);
+      return getRow(db, id);
+    }
 
     let contract;
     if (cfg.target.kind === 'option') {
@@ -251,9 +410,8 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, log 
     }
     patch(db, id, { contract: J(contract) });
 
-    const today = todayIST(now);
     const from = dayAdd(today, -lookbackDays(cfg));
-    const isOption = cfg.target.kind === 'option';
+    const isOption = cfg.target.kind === 'option' || !!exp;
     try {
       const kc = kiteFor(session.access_token);
       await ensureCandles(db, (tok, iv, f, t) => kc.getHistoricalData(tok, iv, f, t, false, isOption), { token: contract.token, interval: cfg.timeframe, from, to: today, now });
@@ -261,27 +419,35 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, log 
       return fail(`Kite: ${e.message}`);
     }
     const done = completedCandles(getCandles(db, { token: contract.token, interval: cfg.timeframe, from, to: today }), cfg.timeframe, now);
-    const L = computeTrendSeries(done, cfg.left.type, cfg.left.period);
-    const R = computeTrendSeries(done, cfg.right.type, cfg.right.period);
     const last = done.length - 1;
-    if (last < 1 || L[last] == null || R[last] == null) {
-      const need = Math.max(trendWarmup(cfg.left.type, cfg.left.period), trendWarmup(cfg.right.type, cfg.right.period));
-      return fail(`Not enough history yet: ${done.length} of ${need} candles`, 10 * 60000);
+    let L = null;
+    let R = null;
+    if (w === 'price') {
+      if (last < 1) return fail('No candles yet for this instrument', 10 * 60000);
+    } else {
+      L = computeTrendSeries(done, cfg.left.type, cfg.left.period);
+      R = w === 'cross' ? computeTrendSeries(done, cfg.right.type, cfg.right.period) : done.map(() => cfg.value);
+      if (last < 1 || L[last] == null || R[last] == null) {
+        const need = Math.max(trendWarmup(cfg.left.type, cfg.left.period), w === 'cross' ? trendWarmup(cfg.right.type, cfg.right.period) : 0);
+        return fail(`Not enough history yet: ${done.length} of ${need} candles`, 10 * 60000);
+      }
     }
 
     const lastTs = done[last].time;
-    const snapshot = { ts: lastTs, close: done[last].close, left: L[last], right: R[last] };
+    const snapshot = { ts: lastTs, close: done[last].close, ...(L ? { left: L[last], right: R[last] } : {}) };
     const tfMs = ALERT_TIMEFRAMES[cfg.timeframe] * 60000;
     const isNew = row.last_candle_ts == null || lastTs > row.last_candle_ts;
     nextCheck.set(id, isNew ? Math.max(now + 20000, lastTs + 2 * tfMs + CLOSE_GRACE_MS) : now + RETRY_MS);
 
     // First look after arming: remember where we are, fire only on later crosses.
-    const crosses = row.last_candle_ts == null ? [] : findCrosses(done, L, R, cfg.op, row.last_candle_ts);
+    const hits = row.last_candle_ts == null ? []
+      : w === 'price' ? findPriceHits(done, cfg.value, cfg.op, row.last_candle_ts)
+        : findCrosses(done, L, R, cfg.op, row.last_candle_ts);
     patch(db, id, { last_candle_ts: lastTs, snapshot: J(snapshot), error: null, checked_at: now });
-    if (crosses.length) {
-      const hit = crosses[crosses.length - 1];
+    if (hits.length) {
+      const hit = hits[0]; // the first candle that met it
       patch(db, id, { state: 'ringing', fired: J(hit), fired_at: now, sent_count: 0, last_sent_at: null, updated_at: now });
-      logEvent(db, id, 'fired', `${row.name}: ${lineText(cfg.left)} crossed ${hit.direction} ${lineText(cfg.right)} at ${timeIST(hit.ts, now)} (close ${num(hit.close)})`, now);
+      logEvent(db, id, 'fired', `${row.name}: ${firedText(cfg, hit)} at ${timeIST(hit.ts, now)} (close ${num(hit.close)})`, now);
       await deliver(id, now, 0);
     }
     return getRow(db, id);
@@ -295,7 +461,8 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, log 
     const armed = db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE state = 'armed'").get().n;
     if (!armed) return;
     setMeta(db, 'alerts_login_notice', day);
-    await telegram.send(`Alerts are waiting: log in to Kite in GoodBuck so ${armed} alert${armed > 1 ? 's' : ''} can watch the market today.`, { silent: true }).catch(() => {});
+    const text = `Alerts are waiting: log in to Kite in GoodBuck so ${armed} alert${armed > 1 ? 's' : ''} can watch the market today.`;
+    await notify(text, { title: 'Log in to Kite', body: text, tag: 'login' }, { silent: true });
   }
 
   async function tick(now = Date.now()) {
@@ -321,6 +488,7 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, log 
     tick,
     check,
     deliver,
+    notify,
     checkSoon: (id) => nextCheck.delete(id),
     start(everyMs = 15000) {
       if (timer) return;
@@ -354,8 +522,19 @@ export function telegramHooks(db) {
 
 // ---------- HTTP ----------
 
-export function alertsRouter(db, { verifyToken, engine, telegram, telegramApi }) {
+export function alertsRouter(db, { verifyToken, engine, telegram, telegramApi, push = null, loadInstruments = null }) {
   const r = express.Router();
+
+  // "Turn off" on a desktop notification: the browser's service worker can't send
+  // the Kite login, so the push carries a signature for that one alert instead.
+  r.post('/push/off', (req, res) => {
+    const { id, sig } = req.body || {};
+    if (!id || !checkOffSignature(db, String(id), sig)) return res.status(403).json({ error: 'Not allowed' });
+    const row = setAlertState(db, String(id), false);
+    if (!row) return res.status(404).json({ error: 'Alert not found' });
+    res.json({ ok: true, name: row.name });
+  });
+
   r.use(requireSession(db, verifyToken));
   const { publicTelegramConfig, saveTelegramConfig } = telegramApi;
 
@@ -379,6 +558,35 @@ export function alertsRouter(db, { verifyToken, engine, telegram, telegramApi })
       await telegram.send('✅ GoodBuck alerts will arrive here.');
       res.json({ ok: true });
     } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+
+  // Desktop notifications (Web Push)
+  r.get('/push', (req, res) => res.json({ publicKey: vapidKeys(db).publicKey, devices: push ? push.count() : 0, thisDevice: hasSubscription(db, req.query.endpoint) }));
+  r.post('/push/subscribe', (req, res) => {
+    const sub = req.body?.subscription;
+    if (!validSubscription(sub)) return res.status(400).json({ error: 'The browser did not give a valid subscription' });
+    const host = req.get('x-forwarded-host') || req.get('host');
+    const proto = req.get('x-forwarded-proto') || req.protocol;
+    saveSubscription(db, sub, { userAgent: req.get('user-agent'), subject: host && proto === 'https' ? `https://${host}` : '' });
+    res.json({ ok: true, devices: push ? push.count() : 1 });
+  });
+  r.post('/push/unsubscribe', (req, res) => { removeSubscription(db, req.body?.endpoint); res.json({ ok: true, devices: push ? push.count() : 0 }); });
+  r.post('/push/test', async (req, res) => {
+    try {
+      if (!push) throw new Error('Desktop notifications are not available on this server');
+      await push.send({ title: '✅ GoodBuck alerts', body: 'Desktop notifications will arrive here.', tag: 'test' });
+      res.json({ ok: true });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+
+  // Kite-style search over every instrument (indices, all option expiries, futures, stocks).
+  r.get('/instruments', async (req, res) => {
+    if (!loadInstruments) return res.status(503).json({ error: 'Instrument search is not available' });
+    try {
+      res.json(searchInstruments(await loadInstruments(), req.query.q));
+    } catch (e) {
+      res.status(503).json({ error: `Could not load Kite instruments (${e.message}). Log in to Kite and try again.` });
+    }
   });
 
   r.get('/', (req, res) => res.json(db.prepare('SELECT * FROM alerts ORDER BY created_at').all().map((x) => toPublic(x))));

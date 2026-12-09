@@ -205,6 +205,16 @@ const MIGRATIONS = [
   );
   CREATE INDEX alert_events_ts ON alert_events(created_at DESC);
   `,
+
+  // 9 — browsers that get alerts as desktop notifications (Web Push).
+  `
+  CREATE TABLE push_subscriptions (
+    endpoint    TEXT PRIMARY KEY,
+    keys        TEXT NOT NULL,              -- JSON { p256dh, auth }
+    user_agent  TEXT,
+    created_at  INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDb(file = process.env.DB_PATH || DEFAULT_DB_PATH) {
