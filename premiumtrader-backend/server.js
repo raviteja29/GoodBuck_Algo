@@ -20,6 +20,8 @@ import { backtestsRouter } from './backtests.js';
 import { runOptionsArchive, archiveDue, archiveStatus } from './optionsArchive.js';
 import { optionsRouter } from './options.js';
 import { ensureIndexHistory } from './similarity.js';
+import { alertsRouter, createAlertEngine, telegramHooks } from './alerts.js';
+import { createTelegram, publicTelegramConfig, saveTelegramConfig } from './telegram.js';
 
 // ES module __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
@@ -166,6 +168,11 @@ const kiteFor = (token) => {
 app.use('/api/strategies', strategiesRouter(db, { verifyToken }));
 app.use('/api/backtests', backtestsRouter(db, { verifyToken, kiteFor }));
 app.use('/api/options', optionsRouter(db, { verifyToken, dbPath: process.env.DB_PATH || DEFAULT_DB_PATH }));
+
+// Crossover alerts -> Telegram (checked on the server, so the app can be closed)
+const telegram = createTelegram(db, telegramHooks(db));
+const alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: () => loadInstruments(false, 'alerts'), telegram });
+app.use('/api/alerts', alertsRouter(db, { verifyToken, engine: alertEngine, telegram, telegramApi: { publicTelegramConfig, saveTelegramConfig } }));
 
 // 3) Define routes after json parser
 app.post('/api/generate_session', async (req, res) => {
@@ -1489,4 +1496,6 @@ server.listen(port, '0.0.0.0', () => {
   // Warm instrument cache in background (non-blocking)
   loadInstruments(false, 'warm-start').catch(e => console.warn('[INSTRUMENTS] Warm load failed:', e.message));
   setTimeout(() => maybeArchiveOptions('startup'), 30 * 1000);
+  alertEngine.start();
+  telegram.start();
 });

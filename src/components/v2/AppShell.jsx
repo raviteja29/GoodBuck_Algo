@@ -18,18 +18,18 @@ const Icon = {
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0A84FF" strokeWidth="2" strokeLinecap="round"><path d="M6 20V10" /><path d="M12 20V4" /><path d="M18 20v-7" /></svg>
   ),
   alerts: (
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10 21h4" /></svg>
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0A84FF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10 21h4" /></svg>
   ),
 };
 
-// Live and Alerts arrive in later phases; they stay visible so the shape of the app is clear.
+// Live arrives in a later phase; it stays visible so the shape of the app is clear.
 const NAV = [
   { id: 'strategies', label: 'Strategies' },
   { id: 'backtests', label: 'Backtests' },
   { id: 'options', label: 'Options' },
   { id: 'live', label: 'Live', soon: 'Phase 3' },
   { id: 'performance', label: 'Performance' },
-  { id: 'alerts', label: 'Alerts', soon: 'Phase 5' },
+  { id: 'alerts', label: 'Alerts' },
 ];
 
 // NSE cash/F&O session in IST, weekdays. Holidays aren't known here.

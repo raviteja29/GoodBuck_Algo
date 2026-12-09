@@ -26,7 +26,7 @@ const dateTime = (ms) =>
 // Show setups top-down, matching how levels sit on a chart.
 const LEVEL_ORDER = ['high', 'mid', 'low'];
 
-const Row = ({ label, hint, error, children, htmlFor }) => (
+export const Row = ({ label, hint, error, children, htmlFor }) => (
   <div className={`gb-row${error ? ' has-error' : ''}`}>
     <span className="gb-row-label">
       {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span>{label}</span>}
@@ -47,7 +47,7 @@ const SwitchRow = ({ id, label, hint, checked, onChange, disabled }) => (
   </div>
 );
 
-function InstrumentPicker({ value, onChange, error }) {
+export function InstrumentPicker({ value, onChange, error }) {
   const [query, setQuery] = useState(value.symbol);
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState([]);
