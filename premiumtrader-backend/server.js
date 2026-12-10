@@ -23,6 +23,7 @@ import { ensureIndexHistory } from './similarity.js';
 import { alertsRouter, createAlertEngine, telegramHooks } from './alerts.js';
 import { createTelegram, publicTelegramConfig, saveTelegramConfig } from './telegram.js';
 import { createPush } from './push.js';
+import { createPriceFeed } from './priceFeed.js';
 
 // ES module __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
@@ -174,7 +175,10 @@ app.use('/api/options', optionsRouter(db, { verifyToken, dbPath: process.env.DB_
 const telegram = createTelegram(db, telegramHooks(db));
 const push = createPush(db);
 const alertInstruments = () => loadInstruments(false, 'alerts');
-const alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push });
+// Live LTP for price alerts (our own socket; KiteTicker is shared with the browser's charts).
+let alertEngine = null;
+const priceFeed = createPriceFeed({ WebSocketImpl: WebSocket, apiKey: process.env.KITE_API_KEY, onPrice: (t, p, n) => alertEngine?.onPrice(t, p, n) });
+alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push, feed: priceFeed });
 app.use('/api/alerts', alertsRouter(db, { verifyToken, engine: alertEngine, telegram, push, loadInstruments: alertInstruments, telegramApi: { publicTelegramConfig, saveTelegramConfig } }));
 
 // 3) Define routes after json parser

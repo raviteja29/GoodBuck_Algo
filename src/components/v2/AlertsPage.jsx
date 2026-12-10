@@ -35,6 +35,7 @@ const when = (ms) => {
     timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit', ...(sameDay ? {} : { day: 'numeric', month: 'short' }),
   }).format(d);
 };
+const whenSec = (ms) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(ms));
 const lineName = (l) => `${l.type.toUpperCase()} ${l.period}`;
 const targetName = (t) => (t.kind === 'option' ? `${t.underlying} ${t.strike} ${t.type} (nearest expiry)` : t.label || (t.symbol === 'GIFTNIFTY' ? 'GIFT NIFTY' : t.symbol));
 const fmtExpiry = (d) => (d ? new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`)) : '');
@@ -361,7 +362,7 @@ function AlertEditor({ initial, onCancel, onSaved }) {
 
       <p className="gb-al-preview">
         Alert when <b>{targetName(a.target)}</b>{' '}
-        {w === 'price' && <>price {opWord} <b>{a.value === '' ? '…' : fmt(Number(a.value))}</b>, within a minute.</>}
+        {w === 'price' && <>price {opWord} <b>{a.value === '' ? '…' : fmt(Number(a.value))}</b>, the moment it happens (live price).</>}
         {w === 'line' && <>{tf} <b>{lineName(a.left)}</b> {opWord} <b>{a.value === '' ? '…' : fmt(Number(a.value))}</b>.</>}
         {w === 'cross' && <>{tf} <b>{lineName(a.left)}</b> {opWord} <b>{lineName(a.right)}</b>.</>}
       </p>
@@ -388,7 +389,7 @@ function AlertRow({ a, onChange, onEdit, onDelete }) {
   const c = a.config;
   const rel = (x, y) => (x > y ? 'above' : x < y ? 'below' : 'at');
   let now = null;
-  if (s && a.watch === 'price') now = `Last price ${fmt(s.close)} · ${when(s.ts)}`;
+  if (s && a.watch === 'price') now = `Live price ${fmt(s.close)} · ${whenSec(s.ts)}`;
   else if (s && a.watch === 'line' && s.left != null) now = `${lineName(c.left)} ${fmt(s.left)} is ${rel(s.left, c.value)} ${fmt(c.value)} · candle ${when(s.ts)}`;
   else if (s && s.left != null) now = `${lineName(c.left)} ${fmt(s.left)} is ${rel(s.left, s.right)} ${lineName(c.right)} ${fmt(s.right)} · candle ${when(s.ts)}`;
 
@@ -402,7 +403,7 @@ function AlertRow({ a, onChange, onEdit, onDelete }) {
         <span className="gb-strat-meta">{a.target}{a.timeframeLabel ? ` · ${a.timeframeLabel}` : ''} · {a.rule}</span>
         {a.state === 'ringing' && a.fired && (
           <span className="gb-al-fired">
-            {a.firedText} at {when(a.fired.ts)} · close {fmt(a.fired.close)} · sent {a.sentCount}×
+            {a.firedText} at {a.watch === 'price' ? whenSec(a.fired.ts) : when(a.fired.ts)} · {a.watch === 'price' ? 'LTP' : 'close'} {fmt(a.fired.close)} · sent {a.sentCount}×
             {a.nextReminderAt ? `, next at ${when(a.nextReminderAt)}` : ''}
           </span>
         )}
@@ -414,7 +415,7 @@ function AlertRow({ a, onChange, onEdit, onDelete }) {
         {a.state === 'ringing' && (
           <button type="button" className="gb-btn gb-btn-primary" disabled={busy} onClick={() => run(() => AlertService.turnOff(a.id))}>Turn off</button>
         )}
-        {a.state === 'armed' && <button type="button" className="gb-pill" disabled={busy} onClick={() => run(() => AlertService.checkNow(a.id))}>{busy ? 'Checking…' : 'Check now'}</button>}
+        {a.state === 'armed' && a.watch !== 'price' && <button type="button" className="gb-pill" disabled={busy} onClick={() => run(() => AlertService.checkNow(a.id))}>{busy ? 'Checking…' : 'Check now'}</button>}
         <button type="button" className="gb-pill" onClick={() => onEdit(a)}>Edit</button>
         <button type="button" className="gb-btn gb-btn-danger" aria-label={`Delete ${a.name}`} onClick={() => onDelete(a)}>Delete</button>
         <label className="gb-switch-label">
@@ -467,7 +468,7 @@ const AlertsPage = () => {
       <div className="gb-page-head">
         <div>
           <h1 className="gb-title">Alerts</h1>
-          <p className="gb-subtitle">Alerts on a price or a moving average, sent to Telegram and as desktop pop-ups. Checked on the server, so the app can be closed.</p>
+          <p className="gb-subtitle">Price alerts fire on the live price the moment it’s hit; moving-average alerts when a candle closes. Sent to Telegram and as desktop pop-ups, from the server, so the app can be closed.</p>
         </div>
         {!editing && (
           <button type="button" className="gb-btn gb-btn-primary" onClick={() => setEditing({ ...EMPTY })}>
