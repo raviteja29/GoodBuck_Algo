@@ -2,11 +2,11 @@
 // (indices, options of any expiry, futures, stocks) or an auto-rolling option.
 //
 // Three kinds (config.watch):
-//   price  GIFT NIFTY price crosses above 26500       (1-minute candles: high / low, so spikes count)
+//   price  GIFT NIFTY price crosses above 26500       (live LTP from Kite's WebSocket, fires on the first tick)
 //   line   GIFT NIFTY 15m HMA 50 crosses below 26500
 //   cross  GIFT NIFTY 15m HMA 50 crosses above HMA 130  (alerts saved before `watch` existed)
 //   '>'  crosses above   '<'  crosses below   '='  touches (either way)
-// Judged on completed candles only. When one fires the alert starts
+// Line and cross alerts are judged on completed candles only. When one fires the alert starts
 // ringing: Telegram gets it again every `repeatMin` minutes until it is turned
 // off (in the app, with the button under the Telegram message, or /off).
 // Turning it back on re-arms it from the next candle; a cross that happened
@@ -121,8 +121,7 @@ export function validateAlert(input = {}) {
 // ---------- pure helpers (tested) ----------
 
 /** Calendar days of history to load so both lines are warmed up. */
-export function lookbackDays({ watch, timeframe, left, right }) {
-  if (watch === 'price') return 4; // only the previous 1m candle matters; covers a weekend
+export function lookbackDays({ timeframe, left, right }) {
   const bars = Math.max(trendWarmup(left.type, left.period), right ? trendWarmup(right.type, right.period) : 0) + 5;
   const tradingDays = Math.ceil((bars * ALERT_TIMEFRAMES[timeframe]) / 375); // NSE session = 375 minutes
   return Math.ceil(tradingDays * 1.5) + 4; // weekends and holidays
@@ -146,27 +145,6 @@ export function findCrosses(candles, L, R, op, afterTs = -Infinity) {
     const down = prev >= 0 && cur < 0;
     if ((op === '>' && up) || (op === '<' && down) || (op === '=' && (up || down))) {
       out.push({ ts: candles[i].time, close: candles[i].close, left: L[i], right: R[i], direction: up ? 'above' : 'below' });
-    }
-  }
-  return out;
-}
-
-/**
- * Price hits on 1-minute candles newer than `afterTs`, oldest first. A candle's
- * high / low count (so a quick spike fires) and so does a gap past the level
- * (measured from the previous close).
- */
-export function findPriceHits(candles, value, op, afterTs = -Infinity) {
-  const out = [];
-  for (let i = 1; i < candles.length; i += 1) {
-    const c = candles[i];
-    if (c.time <= afterTs) continue;
-    const prev = candles[i - 1].close;
-    const up = prev < value && c.high >= value;
-    const down = prev > value && c.low <= value;
-    const touch = up || down || (c.low <= value && c.high >= value);
-    if ((op === '>' && up) || (op === '<' && down) || (op === '=' && touch)) {
-      out.push({ ts: c.time, close: c.close, high: c.high, low: c.low, value, direction: up ? 'above' : down ? 'below' : 'touch' });
     }
   }
   return out;
@@ -301,9 +279,11 @@ export function firedText(c, f) {
   return f.direction === 'touch' ? `${what} touched ${to}` : `${what} crossed ${f.direction} ${to}`;
 }
 
+const timeSecIST = (ms) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(ms));
+
 function firedDetail(c, f) {
   const w = watchOf(c);
-  if (w === 'price') return `${timeIST(f.ts)} IST · high ${num(f.high)} · low ${num(f.low)} · close ${num(f.close)}`;
+  if (w === 'price') return `${timeSecIST(f.ts)} IST · LTP ${num(f.close)} (was ${num(f.prev)})`;
   const lines = w === 'cross' ? `${lineText(c.left)}: ${num(f.left)} · ${lineText(c.right)}: ${num(f.right)}` : `${lineText(c.left)}: ${num(f.left)}`;
   return `${tfLabel(c.timeframe)} candle ${timeIST(f.ts)} IST · close ${num(f.close)} · ${lines}`;
 }
@@ -341,10 +321,13 @@ const NOT_SET_UP = /not set up|not turned on/i;
  *   loadInstruments() => Promise<Kite instrument rows>   (only for option targets)
  *   telegram: { send(text, { alertId, silent }) }
  */
-export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, log = console } = {}) {
+export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, feed = null, log = console } = {}) {
   const nextCheck = new Map(); // alert id -> epoch ms
   let running = false;
   let timer = null;
+  // Price alerts: token -> [{ id, op, value, key }], and the last LTP each one saw.
+  let priceIndex = new Map();
+  const lastSeen = new Map(); // `${id}:${updated_at}` -> { prev, savedAt }  (key changes on re-arm / edit)
 
   /** Send to Telegram and desktop notifications; fine as long as one of them got it. */
   async function notify(telegramText, pushMsg, { alertId = null, silent = false } = {}) {
@@ -374,6 +357,7 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
     let row = getRow(db, id);
     if (!row || row.state !== 'armed') return row;
     const cfg = P(row.config);
+    if (watchOf(cfg) === 'price') { await syncLive(now); return getRow(db, id); } // live ticks, not candles
     const fail = (message, retry = RETRY_MS) => {
       if (message !== row.error) logEvent(db, id, 'error', `${row.name}: ${message}`, now);
       patch(db, id, { error: message, checked_at: now });
@@ -420,29 +404,21 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
     }
     const done = completedCandles(getCandles(db, { token: contract.token, interval: cfg.timeframe, from, to: today }), cfg.timeframe, now);
     const last = done.length - 1;
-    let L = null;
-    let R = null;
-    if (w === 'price') {
-      if (last < 1) return fail('No candles yet for this instrument', 10 * 60000);
-    } else {
-      L = computeTrendSeries(done, cfg.left.type, cfg.left.period);
-      R = w === 'cross' ? computeTrendSeries(done, cfg.right.type, cfg.right.period) : done.map(() => cfg.value);
-      if (last < 1 || L[last] == null || R[last] == null) {
-        const need = Math.max(trendWarmup(cfg.left.type, cfg.left.period), w === 'cross' ? trendWarmup(cfg.right.type, cfg.right.period) : 0);
-        return fail(`Not enough history yet: ${done.length} of ${need} candles`, 10 * 60000);
-      }
+    const L = computeTrendSeries(done, cfg.left.type, cfg.left.period);
+    const R = w === 'cross' ? computeTrendSeries(done, cfg.right.type, cfg.right.period) : done.map(() => cfg.value);
+    if (last < 1 || L[last] == null || R[last] == null) {
+      const need = Math.max(trendWarmup(cfg.left.type, cfg.left.period), w === 'cross' ? trendWarmup(cfg.right.type, cfg.right.period) : 0);
+      return fail(`Not enough history yet: ${done.length} of ${need} candles`, 10 * 60000);
     }
 
     const lastTs = done[last].time;
-    const snapshot = { ts: lastTs, close: done[last].close, ...(L ? { left: L[last], right: R[last] } : {}) };
+    const snapshot = { ts: lastTs, close: done[last].close, left: L[last], right: R[last] };
     const tfMs = ALERT_TIMEFRAMES[cfg.timeframe] * 60000;
     const isNew = row.last_candle_ts == null || lastTs > row.last_candle_ts;
     nextCheck.set(id, isNew ? Math.max(now + 20000, lastTs + 2 * tfMs + CLOSE_GRACE_MS) : now + RETRY_MS);
 
     // First look after arming: remember where we are, fire only on later crosses.
-    const hits = row.last_candle_ts == null ? []
-      : w === 'price' ? findPriceHits(done, cfg.value, cfg.op, row.last_candle_ts)
-        : findCrosses(done, L, R, cfg.op, row.last_candle_ts);
+    const hits = row.last_candle_ts == null ? [] : findCrosses(done, L, R, cfg.op, row.last_candle_ts);
     patch(db, id, { last_candle_ts: lastTs, snapshot: J(snapshot), error: null, checked_at: now });
     if (hits.length) {
       const hit = hits[0]; // the first candle that met it
@@ -465,17 +441,84 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
     await notify(text, { title: 'Log in to Kite', body: text, tag: 'login' }, { silent: true });
   }
 
+  /** Rebuild the price-alert index, keep the live feed subscribed to exactly those tokens. */
+  let instCache = { at: 0, list: null };
+  async function syncLive(now = Date.now()) {
+    const session = loadKiteSession(db, now);
+    const today = todayIST(now);
+    const next = new Map();
+    const rows = db.prepare("SELECT * FROM alerts WHERE state = 'armed'").all().filter((r) => watchOf(P(r.config)) === 'price');
+    for (const row of rows) {
+      const cfg = P(row.config);
+      const exp = cfg.target.expiry;
+      if (exp && (exp < today || (exp === today && istMinutes(now) >= 15 * 60 + 30))) {
+        patch(db, row.id, { state: 'off', error: null, updated_at: now });
+        logEvent(db, row.id, 'off', `${row.name}: turned off, the contract expired on ${exp}`, now);
+        continue;
+      }
+      let token = cfg.target.token;
+      if (cfg.target.kind === 'option') {
+        try {
+          if (!instCache.list || now - instCache.at > 3600000) instCache = { at: now, list: await loadInstruments() };
+          const c = resolveOption(instCache.list, cfg.target, now);
+          if (!c) continue;
+          if (row.contract !== J(c)) patch(db, row.id, { contract: J(c) });
+          token = c.token;
+        } catch { continue; }
+      }
+      const list = next.get(token) || [];
+      list.push({ id: row.id, op: cfg.op, value: cfg.value, key: `${row.id}:${row.updated_at}` });
+      next.set(token, list);
+    }
+    priceIndex = next;
+    const keys = new Set([...next.values()].flat().map((x) => x.key));
+    for (const k of lastSeen.keys()) if (!keys.has(k)) lastSeen.delete(k);
+    if (feed) feed.sync(session?.access_token || null, [...next.keys()]);
+    // Say why an alert can't watch yet (only write when it changes).
+    const st = feed ? feed.status() : { connected: false, error: 'Live prices are not available on this server' };
+    const error = !session ? 'Waiting for Kite login' : st.connected ? null : (st.error || 'Connecting to live prices…');
+    for (const row of rows) if (row.error !== error && priceIndex.size) patch(db, row.id, { error, checked_at: now });
+  }
+
+  /** One live LTP tick: fire any price alert on this token whose level it just reached. */
+  function onPrice(token, ltp, now = Date.now()) {
+    const list = priceIndex.get(Number(token));
+    if (!list) return;
+    for (const a of list) {
+      const seen = lastSeen.get(a.key);
+      if (!seen) { lastSeen.set(a.key, { prev: ltp, savedAt: now }); patch(db, a.id, { snapshot: J({ ts: now, close: ltp }), error: null, checked_at: now }); continue; }
+      const prev = seen.prev;
+      seen.prev = ltp;
+      const up = prev < a.value && ltp >= a.value;
+      const down = prev > a.value && ltp <= a.value;
+      const hit = (a.op === '>' && up) || (a.op === '<' && down) || (a.op === '=' && (up || down || ltp === a.value));
+      if (!hit) {
+        if (now - seen.savedAt >= 5000) { seen.savedAt = now; patch(db, a.id, { snapshot: J({ ts: now, close: ltp }), checked_at: now }); }
+        continue;
+      }
+      const row = getRow(db, a.id);
+      if (!row || row.state !== 'armed') continue; // turned off from Telegram since the last sync
+      const cfg = P(row.config);
+      const fired = { ts: now, close: ltp, prev, value: a.value, direction: up ? 'above' : down ? 'below' : 'touch' };
+      patch(db, a.id, { state: 'ringing', fired: J(fired), fired_at: now, snapshot: J({ ts: now, close: ltp }), sent_count: 0, last_sent_at: null, error: null, updated_at: now });
+      logEvent(db, a.id, 'fired', `${row.name}: ${firedText(cfg, fired)} at ${timeSecIST(now)} (LTP ${num(ltp)})`, now);
+      priceIndex.set(Number(token), priceIndex.get(Number(token)).filter((x) => x.id !== a.id));
+      deliver(a.id, now, 0).catch((e) => log.error?.(`[ALERTS] deliver ${a.id}: ${e.message}`));
+    }
+  }
+
   async function tick(now = Date.now()) {
     if (running) return;
     running = true;
     try {
+      await syncLive(now).catch((e) => log.error?.(`[ALERTS] live sync: ${e.message}`));
       for (const row of db.prepare("SELECT * FROM alerts WHERE state = 'ringing'").all()) {
         const every = P(row.config).repeatMin * 60000;
         if (row.last_sent_at == null || now - row.last_sent_at >= every) await deliver(row.id, now, row.sent_count);
       }
       await loginNotice(now);
-      for (const row of db.prepare("SELECT id FROM alerts WHERE state = 'armed' ORDER BY created_at").all()) {
-        if ((nextCheck.get(row.id) || 0) > now) continue;
+      for (const row of db.prepare("SELECT id, config FROM alerts WHERE state = 'armed' ORDER BY created_at").all()) {
+        if (watchOf(P(row.config)) === 'price' || (nextCheck.get(row.id) || 0) > now) continue;
         try { await check(row.id, now); } catch (e) { log.error?.(`[ALERTS] ${row.id}: ${e.message}`); nextCheck.set(row.id, now + RETRY_MS); }
         await sleep(REQUEST_GAP_MS);
       }
@@ -489,7 +532,9 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
     check,
     deliver,
     notify,
-    checkSoon: (id) => nextCheck.delete(id),
+    onPrice,
+    syncLive,
+    checkSoon: (id) => { nextCheck.delete(id); syncLive().catch(() => {}); },
     start(everyMs = 15000) {
       if (timer) return;
       timer = setInterval(() => tick().catch((e) => log.error?.(`[ALERTS] tick: ${e.message}`)), everyMs);

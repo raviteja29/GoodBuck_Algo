@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { openDb, setMeta } from '../index.js';
 import { saveKiteSession } from '../../kiteSession.js';
 import {
   validateAlert, findCrosses, resolveOption, completedCandles, lookbackDays,
-  createAlertEngine, telegramHooks, setAlertState, findPriceHits, searchInstruments, alertsRouter,
+  createAlertEngine, telegramHooks, setAlertState, searchInstruments, alertsRouter,
 } from '../../alerts.js';
 import { createPush, offSignature, saveSubscription } from '../../push.js';
+import { parseBinary, createPriceFeed } from '../../priceFeed.js';
 import { createTelegram } from '../../telegram.js';
 import { computeTrendSeries } from '../../strategy/indicators.js';
 
@@ -154,7 +156,6 @@ test('telegram: "Turn off" button from the right chat turns the alert off', asyn
   assert.deepEqual(calls, ['getUpdates', 'answerCallbackQuery', 'editMessageReplyMarkup', 'answerCallbackQuery']);
 });
 
-const ohlc = (time, o, h, l, c) => ({ time, open: o, high: h, low: l, close: c, volume: 0 });
 
 test('validation: price and line alerts', () => {
   const gift = { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' };
@@ -173,15 +174,6 @@ test('validation: price and line alerts', () => {
 
   assert.deepEqual(validateAlert({ target: gift, watch: 'price', op: '>', value: '' }).errors.map((e) => e.field), ['value']);
   assert.deepEqual(validateAlert({ target: gift, watch: 'nope', op: '>' }).errors.map((e) => e.field), ['watch']);
-});
-
-test('price hits: high/low count, gaps count, touch fires either way', () => {
-  const M = 60000;
-  const c = [ohlc(0, 100, 100, 100, 100), ohlc(M, 100, 104, 99, 101), ohlc(2 * M, 101, 102, 97, 98), ohlc(3 * M, 110, 111, 109, 110)];
-  assert.deepEqual(findPriceHits(c, 103, '>').map((h) => h.ts / M), [1, 3]); // spike to 104, then gap from 98 to 110
-  assert.deepEqual(findPriceHits(c, 98, '<').map((h) => h.ts / M), [2]);
-  assert.deepEqual(findPriceHits(c, 100, '=').map((h) => [h.ts / M, h.direction]), [[1, 'touch'], [2, 'below'], [3, 'above']]); // the gap from 98 to 110 passes 100
-  assert.equal(findPriceHits(c, 103, '>', M).length, 1);
 });
 
 test('search: words in any order like Kite; expired contracts and stray options left out', () => {
@@ -205,26 +197,6 @@ test('search: words in any order like Kite; expired contracts and stray options 
   assert.equal(plain[0], 'NIFTY 50');
   assert.ok(!plain.some((l) => l.endsWith('CE') || l.endsWith('PE')), 'no options until a strike or CE/PE is typed');
   assert.equal(searchInstruments(list, 'gift', { now })[0].label, 'GIFT NIFTY');
-});
-
-test('engine: price alert on 1m candles fires on a spike past the level', async () => {
-  const { db, engine, sent, t0, setRows } = setup();
-  const M = 60000;
-  let rows = [];
-  const kite = { getHistoricalData: async () => rows.map((r) => ({ date: new Date(r.time), open: r.open, high: r.high, low: r.low, close: r.close })) };
-  void setRows;
-  const e2 = createAlertEngine(db, { kiteFor: () => kite, loadInstruments: async () => [], telegram: { send: async (text) => { sent.push({ text }); } }, log: { error() {} } });
-  void engine;
-  const cfg = validateAlert({ target: { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' }, watch: 'price', op: '>', value: 26500 }).value.config;
-  db.prepare("UPDATE alerts SET config = ? WHERE id = 'a1'").run(JSON.stringify(cfg));
-  rows = [ohlc(t0, 26480, 26490, 26470, 26485), ohlc(t0 + M, 26485, 26495, 26480, 26490)];
-  let a = await e2.check('a1', t0 + 2 * M + 6000);
-  assert.equal(a.state, 'armed');
-  rows.push(ohlc(t0 + 2 * M, 26490, 26502, 26488, 26495)); // spikes to 26502, closes below
-  a = await e2.check('a1', t0 + 3 * M + 6000);
-  assert.equal(a.state, 'ringing');
-  assert.match(sent[0].text, /Price crossed above 26,500/);
-  assert.match(sent[0].text, /high 26,502/);
 });
 
 test('engine: an expired contract turns its alert off', async () => {
@@ -269,4 +241,80 @@ test('notification "Turn off" button needs the right signature', async () => {
   assert.equal(db.prepare('SELECT state FROM alerts').get().state, 'ringing');
   assert.equal((await call({ id: 'a1', sig: offSignature(db, 'a1') })).status, 200);
   assert.equal(db.prepare('SELECT state FROM alerts').get().state, 'off');
+});
+
+const ltpPacket = (pairs) => {
+  const b = Buffer.alloc(2 + pairs.length * 10);
+  b.writeInt16BE(pairs.length, 0);
+  pairs.forEach(([token, paise], i) => { const o = 2 + i * 10; b.writeInt16BE(8, o); b.writeUInt32BE(token, o + 2); b.writeInt32BE(paise, o + 6); });
+  return b;
+};
+
+test('live feed: LTP packets parse; heartbeats are ignored', () => {
+  assert.deepEqual(parseBinary(ltpPacket([[291849, 2650025], [256265, 2600000]])), [{ token: 291849, ltp: 26500.25 }, { token: 256265, ltp: 26000 }]);
+  assert.deepEqual(parseBinary(Buffer.from([0])), []);
+});
+
+test('live feed: subscribes in LTP mode, follows the token list, passes prices on', () => {
+  const sockets = [];
+  class FakeWS {
+    constructor(url) { this.url = url; this.sent = []; this.h = {}; sockets.push(this); }
+    on(e, f) { this.h[e] = f; }
+    send(m) { this.sent.push(JSON.parse(m)); }
+    terminate() { this.closed = true; }
+  }
+  const got = [];
+  const feed = createPriceFeed({ WebSocketImpl: FakeWS, apiKey: 'k', onPrice: (t, p) => got.push([t, p]), log: { warn() {} } });
+  feed.sync('tok', [291849]);
+  assert.match(sockets[0].url, /api_key=k&access_token=tok/);
+  sockets[0].h.open();
+  assert.deepEqual(sockets[0].sent, [{ a: 'subscribe', v: [291849] }, { a: 'mode', v: ['ltp', [291849]] }]);
+  sockets[0].h.message(ltpPacket([[291849, 2650000], [999, 100]]), true);
+  assert.deepEqual(got, [[291849, 26500]]); // only tokens we asked for
+  feed.sync('tok', [256265]);
+  assert.deepEqual(sockets[0].sent.slice(2), [{ a: 'unsubscribe', v: [291849] }, { a: 'subscribe', v: [256265] }, { a: 'mode', v: ['ltp', [256265]] }]);
+  feed.sync('tok', []);
+  assert.equal(sockets[0].closed, true);
+  assert.equal(feed.status().connected, false);
+  feed.stop();
+});
+
+test('engine: live price alert fires on the first tick past the level, not on the baseline', async () => {
+  const { db, sent } = setup();
+  const synced = [];
+  const feed = { sync: (tok, tokens) => synced.push([tok, tokens]), status: () => ({ connected: true }) };
+  const engine = createAlertEngine(db, { kiteFor: () => ({}), telegram: { send: async (text) => { sent.push({ text }); } }, feed, log: { error() {} } });
+  const cfg = validateAlert({ target: { kind: 'instrument', token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' }, watch: 'price', op: '>', value: 26500 }).value.config;
+  db.prepare("UPDATE alerts SET config = ? WHERE id = 'a1'").run(JSON.stringify(cfg));
+  const t = IST(2026, 12, 8, 10, 0);
+  await engine.syncLive(t);
+  assert.deepEqual(synced.at(-1), ['tok', [291849]]);
+  engine.onPrice(291849, 26510, t + 1000); // baseline: already above, doesn't fire
+  engine.onPrice(291849, 26490, t + 2000);
+  assert.equal(db.prepare('SELECT state FROM alerts').get().state, 'armed');
+  engine.onPrice(291849, 26500.5, t + 3000);
+  await new Promise((r) => setImmediate(r));
+  const row = db.prepare('SELECT * FROM alerts').get();
+  assert.equal(row.state, 'ringing');
+  assert.deepEqual(JSON.parse(row.fired), { ts: t + 3000, close: 26500.5, prev: 26490, value: 26500, direction: 'above' });
+  assert.match(sent[0].text, /Price crossed above 26,500/);
+  assert.match(sent[0].text, /LTP 26,500\.50 \(was 26,490\.00\)/);
+  engine.onPrice(291849, 26400, t + 4000);
+  engine.onPrice(291849, 26600, t + 5000);
+  assert.equal(sent.length, 1, 'fires once');
+
+  // Turned off from Telegram: a tick before the next sync must not fire it.
+  setAlertState(db, 'a1', true, t + 6000);
+  await engine.syncLive(t + 6000);
+  engine.onPrice(291849, 26400, t + 7000);
+  setAlertState(db, 'a1', false, t + 7500);
+  engine.onPrice(291849, 26600, t + 8000);
+  assert.equal(db.prepare('SELECT state FROM alerts').get().state, 'off');
+
+  // No Kite login: the feed is told to disconnect and the alert says why.
+  await engine.syncLive(IST(2026, 12, 9, 9, 0)); // login from the 8th died at 06:00
+  setAlertState(db, 'a1', true, IST(2026, 12, 9, 9, 0));
+  await engine.syncLive(IST(2026, 12, 9, 9, 0));
+  assert.deepEqual(synced.at(-1), [null, [291849]]);
+  assert.equal(db.prepare('SELECT error FROM alerts').get().error, 'Waiting for Kite login');
 });
