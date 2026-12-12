@@ -23,6 +23,9 @@ chown -R goodbuck:goodbuck "$rel"
 sudo -u goodbuck -H bash -c 'npm ci --no-audit --no-fund && npx vite build'
 echo "$latest" > "$rel/.release"
 ln -sfn "$rel" "$BASE/current.new" && mv -T "$BASE/current.new" "$BASE/current"
+# /etc/goodbuck/hold: build only, don't (re)start (e.g. while Render still runs; two servers would
+# poll the same Telegram bot and run the same strategies).
+if [ -f /etc/goodbuck/hold ]; then echo "== $(date -Is) built ${latest:0:7}; on hold, not started"; exit 0; fi
 systemctl restart goodbuck
 echo "== $(date -Is) live: ${latest:0:7}"
 # Keep the last 3 releases.
