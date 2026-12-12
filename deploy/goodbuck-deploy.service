@@ -1,0 +1,6 @@
+[Unit]
+Description=Deploy the latest main of GoodBuck Algo if it changed
+
+[Service]
+Type=oneshot
+ExecStart=/opt/goodbuck/deploy.sh
