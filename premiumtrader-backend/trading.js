@@ -1,0 +1,558 @@
+// Phase 3 (D): trading the live signals as NIFTY 300-wide credit spreads.
+//
+// The signal comes from GIFT NIFTY (the live engine, live.js); the order goes on
+// NIFTY 50 options:
+//   short signal → bear call spread: sell the nearest-50 CE, buy CE + width
+//   long  signal → bull put spread:  sell the nearest-50 PE, buy PE − width
+// Entry: the BUY leg first, then the SELL leg (margin benefit, never naked).
+// Exit:  buy back the SOLD leg first, then sell the BOUGHT leg.
+//
+// What to hold is decided by the strategy itself: the live engine reports the
+// strategy's open trades (at each candle close, and on a tick at a watched level
+// as if the candle closed there). reconcile() compares them with our spread
+// positions: a new strategy trade opens a spread, a spread whose trade has ended
+// is closed. Flips, reversals and restarts all fall out of that comparison.
+//
+// Modes per strategy: 'alerts' (nothing), 'confirm' (ask with a button on
+// Telegram / desktop / Live screen), 'auto'. Paper mode (default) fills at the
+// option's last price and places no orders. Real orders need a Kite static IP
+// (since 1 Apr 2026); KITE_ORDER_PROXY routes only order calls through a proxy.
+
+import express from 'express';
+import process from 'node:process';
+import { randomUUID } from 'node:crypto';
+import { getMeta, setMeta } from './db/index.js';
+import { loadKiteSession } from './kiteSession.js';
+import { requireSession, listStrategies, getStrategy } from './strategies.js';
+import { notifyChannels } from './alerts.js';
+import { escapeHtml } from './telegram.js';
+import { checkActionSignature } from './push.js';
+
+export const NIFTY_TOKEN = 256265;
+export const MODES = ['alerts', 'confirm', 'auto'];
+const SETTINGS_KEY = 'trading_settings';
+const PREFS_KEY = 'trading_strategies';
+export const DEFAULT_SETTINGS = Object.freeze({
+  live: false,          // false = paper (no orders)
+  stopped: false,       // "Stop new trades": no new entries (exits still run)
+  maxLots: 2,           // all open spreads together
+  dailyLossLimit: 20000, // ₹ realised today; past it, no new entries today
+  bufferPct: 0.5,       // limit price = LTP ± this %
+  maxChasePct: 1,       // never move the limit more than this % from the first price
+});
+const DEFAULT_PREFS = { mode: 'alerts', lots: 1 };
+const CONFIRM_TTL_MS = 15 * 60000;
+const FILL_WAIT_MS = 10000;
+const REPRICES = 3;
+const LEG_ATTEMPTS = 3;
+const IST_MS = 330 * 60000;
+const OPEN_STATES = ['opening', 'open', 'partial', 'closing'];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const r2 = (v) => Math.round(v * 100) / 100;
+const tickUp = (p) => Math.ceil(p * 20 - 1e-9) / 20;     // NIFTY options tick 0.05
+const tickDown = (p) => Math.floor(p * 20 + 1e-9) / 20;
+const todayIST = (now) => new Date(now + IST_MS).toISOString().slice(0, 10);
+const isoDay = (v) => (v instanceof Date ? new Date(v.getTime() + IST_MS).toISOString().slice(0, 10) : String(v).slice(0, 10));
+const num = (v) => (Number.isFinite(v) ? v.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '-');
+const rupees = (v) => (Number.isFinite(v) ? `₹${Math.round(v).toLocaleString('en-IN')}` : '-');
+const SIDE = { short: 'Short', long: 'Long' };
+
+// ---------- settings ----------
+
+export function tradingSettings(db) {
+  return { ...DEFAULT_SETTINGS, ...(getMeta(db, SETTINGS_KEY) || {}) };
+}
+
+export function saveTradingSettings(db, patch) {
+  const cur = tradingSettings(db);
+  const next = { ...cur };
+  const errors = [];
+  if ('live' in patch) next.live = !!patch.live;
+  if ('stopped' in patch) next.stopped = !!patch.stopped;
+  const posNum = (k, min, max) => {
+    if (!(k in patch)) return;
+    const v = Number(patch[k]);
+    if (!Number.isFinite(v) || v < min || v > max) errors.push({ field: k, message: `${k} must be between ${min} and ${max}` });
+    else next[k] = v;
+  };
+  posNum('maxLots', 1, 100);
+  posNum('dailyLossLimit', 0, 10000000);
+  posNum('bufferPct', 0, 5);
+  posNum('maxChasePct', 0, 10);
+  if (errors.length) { const e = new Error(errors[0].message); e.status = 400; e.errors = errors; throw e; }
+  setMeta(db, SETTINGS_KEY, next);
+  return next;
+}
+
+export function strategyPrefs(db, id) {
+  const all = getMeta(db, PREFS_KEY) || {};
+  return { ...DEFAULT_PREFS, ...(all[id] || {}) };
+}
+
+export function saveStrategyPrefs(db, id, patch, now = Date.now()) {
+  const all = getMeta(db, PREFS_KEY) || {};
+  const cur = { ...DEFAULT_PREFS, ...(all[id] || {}) };
+  const next = { ...cur };
+  if ('mode' in patch) {
+    if (!MODES.includes(patch.mode)) { const e = new Error('Mode must be alerts, confirm or auto'); e.status = 400; throw e; }
+    next.mode = patch.mode;
+    // Only trades the strategy enters from now on are traded (not one already running).
+    if (patch.mode !== cur.mode) next.since = now;
+  }
+  if ('lots' in patch) {
+    const lots = Number(patch.lots);
+    if (!Number.isInteger(lots) || lots < 1 || lots > 100) { const e = new Error('Lots must be a whole number from 1 to 100'); e.status = 400; throw e; }
+    next.lots = lots;
+  }
+  all[id] = next;
+  setMeta(db, PREFS_KEY, all);
+  return next;
+}
+
+// ---------- positions ----------
+
+const J = (v) => (v == null ? null : JSON.stringify(v));
+const P = (v) => (v == null ? null : JSON.parse(v));
+const rowToPosition = (r) => r && ({
+  id: r.id, strategyId: r.strategy_id, mode: r.mode, side: r.side, signalTs: r.signal_ts, status: r.status,
+  optionType: r.option_type, shortStrike: r.short_strike, longStrike: r.long_strike, expiry: r.expiry,
+  lots: r.lots, qty: r.qty, legs: P(r.legs) || [], pnl: r.pnl, exitReason: r.exit_reason, error: r.error,
+  exitRequestedAt: r.exit_requested_at, expiresAt: r.expires_at, openedAt: r.opened_at, closedAt: r.closed_at,
+  createdAt: r.created_at, updatedAt: r.updated_at, plan: P(r.plan),
+});
+export const getPosition = (db, id) => rowToPosition(db.prepare('SELECT * FROM trade_positions WHERE id = ?').get(id));
+function patchPosition(db, id, fields, now = Date.now()) {
+  const map = { status: 'status', legs: 'legs', pnl: 'pnl', exitReason: 'exit_reason', error: 'error', exitRequestedAt: 'exit_requested_at', openedAt: 'opened_at', closedAt: 'closed_at', optionType: 'option_type', shortStrike: 'short_strike', longStrike: 'long_strike', expiry: 'expiry', qty: 'qty', lots: 'lots', mode: 'mode', plan: 'plan' };
+  const sets = [];
+  const vals = [];
+  for (const [k, v] of Object.entries(fields)) {
+    sets.push(`${map[k]} = ?`);
+    vals.push(k === 'legs' || k === 'plan' ? J(v) : v);
+  }
+  db.prepare(`UPDATE trade_positions SET ${sets.join(', ')}, updated_at = ? WHERE id = ?`).run(...vals, now, id);
+  return getPosition(db, id);
+}
+
+export function listPositions(db, { since = 0, limit = 100 } = {}) {
+  return db.prepare(`SELECT * FROM trade_positions WHERE status IN ('awaiting','opening','open','partial','closing') OR updated_at >= ?
+    ORDER BY created_at DESC LIMIT ?`).all(since, limit).map(rowToPosition);
+}
+
+/** Realised P&L (₹) of spreads closed today (IST). */
+export function realisedToday(db, now = Date.now()) {
+  const day = todayIST(now);
+  const from = Date.parse(`${day}T00:00:00+05:30`);
+  return db.prepare("SELECT COALESCE(SUM(pnl), 0) AS p FROM trade_positions WHERE closed_at >= ? AND status = 'closed'").get(from).p;
+}
+
+const openLots = (db) => db.prepare(`SELECT COALESCE(SUM(lots), 0) AS n FROM trade_positions WHERE status IN (${OPEN_STATES.map(() => '?').join(',')})`).get(...OPEN_STATES).n;
+
+// ---------- the spread ----------
+
+/**
+ * Strikes and contracts for a signal: nearest-50 short strike from NIFTY 50,
+ * wing at ± width, this week's expiry (next week's on expiry day).
+ */
+export function planSpread({ side, niftyLtp, width = 300, lots = 1, instruments, now = Date.now() }) {
+  if (!Number.isFinite(niftyLtp)) throw new Error('No NIFTY 50 price yet');
+  const optionType = side === 'short' ? 'CE' : 'PE';
+  const shortStrike = Math.round(niftyLtp / 50) * 50;
+  const longStrike = side === 'short' ? shortStrike + width : shortStrike - width;
+  const today = todayIST(now);
+  const opts = (instruments || []).filter((i) => i.exchange === 'NFO' && i.name === 'NIFTY' && i.instrument_type === optionType);
+  const expiries = [...new Set(opts.map((i) => isoDay(i.expiry)))].filter((e) => e > today).sort();
+  const expiry = expiries[0];
+  if (!expiry) throw new Error('No NIFTY option expiry found');
+  const find = (strike) => {
+    const i = opts.find((o) => isoDay(o.expiry) === expiry && Number(o.strike) === strike);
+    if (!i) throw new Error(`NIFTY ${expiry} ${strike} ${optionType} not found`);
+    return { token: Number(i.instrument_token), symbol: i.tradingsymbol, lotSize: Number(i.lot_size) || 1 };
+  };
+  const sell = find(shortStrike);
+  const buy = find(longStrike);
+  const qty = lots * sell.lotSize;
+  return {
+    side, optionType, shortStrike, longStrike, expiry, lots, qty, niftyLtp,
+    legs: [
+      { role: 'buy', strike: longStrike, symbol: buy.symbol, token: buy.token, qty },
+      { role: 'sell', strike: shortStrike, symbol: sell.symbol, token: sell.token, qty },
+    ],
+  };
+}
+
+export const spreadText = (p) => `Sell ${p.shortStrike} ${p.optionType} / Buy ${p.longStrike} ${p.optionType}`;
+
+/** ₹ P&L of a spread from its legs' fill prices (exit prices, or `marks` for open legs). */
+export function spreadPnl(legs, marks = {}) {
+  let total = 0;
+  for (const l of legs) {
+    const entry = l.entry?.price;
+    const exit = l.exit?.price ?? marks[l.token];
+    if (!Number.isFinite(entry) || !Number.isFinite(exit)) return null;
+    total += (l.role === 'buy' ? exit - entry : entry - exit) * (l.entry.qty ?? l.qty);
+  }
+  return r2(total);
+}
+
+// ---------- order execution ----------
+
+/** Paper: fill at the last price. */
+export function paperBroker({ ltp }) {
+  return {
+    paper: true,
+    async fill(leg, txn) {
+      const p = (await ltp([leg]))[leg.token];
+      if (!Number.isFinite(p)) throw new Error(`No price for ${leg.symbol}`);
+      return { orderId: `paper-${randomUUID().slice(0, 8)}`, price: p, qty: leg.qty, txn };
+    },
+  };
+}
+
+/**
+ * Real orders on Kite: LIMIT at LTP ± buffer, re-priced every 10 s (never more
+ * than maxChase from the first price), cancelled after REPRICES tries.
+ * kc: KiteConnect whose order calls go out through the static IP.
+ */
+export function kiteBroker({ kc, ltp, settings, tag, wait = sleep, waitMs = FILL_WAIT_MS }) {
+  const priceFor = (txn, p, first) => {
+    const buf = settings.bufferPct / 100;
+    const chase = settings.maxChasePct / 100;
+    return txn === 'BUY' ? tickUp(Math.min(p * (1 + buf), first * (1 + chase))) : tickDown(Math.max(p * (1 - buf), first * (1 - chase)));
+  };
+  async function waitFill(orderId) {
+    const steps = Math.max(1, Math.round(waitMs / 1000));
+    for (let i = 0; i < steps; i += 1) {
+      await wait(waitMs / steps);
+      const h = await kc.getOrderHistory(orderId);
+      const last = h?.[h.length - 1];
+      if (last?.status === 'COMPLETE') return { done: true, price: Number(last.average_price), qty: Number(last.filled_quantity) };
+      if (last?.status === 'REJECTED' || last?.status === 'CANCELLED') return { done: false, dead: true, reason: last.status_message || last.status, filled: Number(last.filled_quantity) || 0, price: Number(last.average_price) || null };
+    }
+    return { done: false };
+  }
+  return {
+    paper: false,
+    async fill(leg, txn) {
+      const first = (await ltp([leg]))[leg.token];
+      if (!Number.isFinite(first)) throw new Error(`No price for ${leg.symbol}`);
+      const { order_id: orderId } = await kc.placeOrder('regular', {
+        exchange: 'NFO', tradingsymbol: leg.symbol, transaction_type: txn, quantity: leg.qty,
+        product: 'NRML', order_type: 'LIMIT', price: priceFor(txn, first, first), validity: 'DAY', tag,
+      });
+      for (let k = 0; k <= REPRICES; k += 1) {
+        const r = await waitFill(orderId);
+        if (r.done) return { orderId, price: r.price, qty: r.qty, txn };
+        if (r.dead) {
+          if (r.filled > 0) return { orderId, price: r.price, qty: r.filled, txn, partial: true };
+          throw new Error(`${leg.symbol} ${txn}: ${r.reason}`);
+        }
+        if (k === REPRICES) break;
+        const p = (await ltp([leg]))[leg.token];
+        if (Number.isFinite(p)) await kc.modifyOrder('regular', orderId, { order_type: 'LIMIT', price: priceFor(txn, p, first), quantity: leg.qty });
+      }
+      await kc.cancelOrder('regular', orderId).catch(() => {});
+      const h = await kc.getOrderHistory(orderId).catch(() => []);
+      const last = h?.[h.length - 1];
+      const filled = Number(last?.filled_quantity) || 0;
+      if (filled > 0) return { orderId, price: Number(last.average_price), qty: filled, txn, partial: true };
+      throw new Error(`${leg.symbol} ${txn}: not filled within ${settings.maxChasePct}% of ${num(first)}`);
+    },
+  };
+}
+
+// ---------- trader ----------
+
+/**
+ * @param deps
+ *   kiteFor(token, { orders }) → KiteConnect (orders: through KITE_ORDER_PROXY)
+ *   loadInstruments() → Kite instrument list
+ *   quote(token) → { ltp } from the live feed (NIFTY 50)
+ *   telegram, push   delivery
+ *   brokerFor(settings, session) (tests)
+ */
+export function createTrader(db, { kiteFor = null, loadInstruments = null, quote = () => ({}), telegram = null, push = null, brokerFor = null, log = console, now: clock = () => Date.now() } = {}) {
+  const queues = new Map(); // strategy id → promise chain (one action at a time per strategy)
+  const serial = (id, fn) => {
+    const prev = queues.get(id) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    queues.set(id, next.catch(() => {}));
+    return next;
+  };
+
+  const notify = (html, text, { title, action = null, buttons = null, tag = 'trade' } = {}) => notifyChannels(
+    { telegram: telegram && { send: (t, o) => telegram.send(t, { ...o, buttons }) }, push },
+    html, { title, body: text, tag, url: '/#live', action },
+  ).then((r) => { if (r.error) log.warn?.(`[TRADE] ${r.error}`); return r; });
+
+  async function ltpOf(legs) {
+    const session = loadKiteSession(db, clock());
+    if (!session) throw new Error('Kite is not logged in');
+    const kc = kiteFor(session.access_token);
+    const keys = legs.map((l) => `NFO:${l.symbol}`);
+    const r = await kc.getLTP(keys);
+    return Object.fromEntries(legs.map((l) => [l.token, Number(r?.[`NFO:${l.symbol}`]?.last_price)]));
+  }
+
+  function broker(settings) {
+    const session = loadKiteSession(db, clock());
+    if (brokerFor) return brokerFor(settings, session);
+    if (!settings.live) return paperBroker({ ltp: ltpOf });
+    if (!session) throw new Error('Kite is not logged in');
+    return kiteBroker({ kc: kiteFor(session.access_token, { orders: true }), ltp: ltpOf, settings, tag: 'GoodBuck' });
+  }
+
+  async function niftyLtp() {
+    const q = quote(NIFTY_TOKEN);
+    if (Number.isFinite(q?.ltp) && clock() - (q.ts || 0) < 120000) return q.ltp;
+    const session = loadKiteSession(db, clock());
+    if (!session) throw new Error('Kite is not logged in');
+    const r = await kiteFor(session.access_token).getLTP(['NSE:NIFTY 50']);
+    return Number(r?.['NSE:NIFTY 50']?.last_price);
+  }
+
+  /** Why a new spread can't be opened now, or null. */
+  function blockedReason(lots, settings = tradingSettings(db), now = clock()) {
+    if (settings.stopped) return 'Trading is stopped (Stop new trades is on)';
+    if (!loadKiteSession(db, now)) return 'Kite is not logged in';
+    if (openLots(db) + lots > settings.maxLots) return `Max lots ${settings.maxLots} reached`;
+    if (settings.dailyLossLimit > 0 && realisedToday(db, now) <= -settings.dailyLossLimit) return `Daily loss limit ${rupees(settings.dailyLossLimit)} reached`;
+    return null;
+  }
+
+  async function openSpread(posId) {
+    const now = clock();
+    let pos = getPosition(db, posId);
+    if (!pos || !['awaiting', 'planned'].includes(pos.status)) return pos;
+    const settings = tradingSettings(db);
+    const s = getStrategy(db, pos.strategyId);
+    const why = blockedReason(pos.lots, settings, now);
+    if (why) {
+      pos = patchPosition(db, posId, { status: 'skipped', error: why }, now);
+      await notify(`<b>${escapeHtml(s?.name || 'Strategy')}</b> · ${SIDE[pos.side]} spread not placed\n${escapeHtml(why)}`, `${SIDE[pos.side]} spread not placed: ${why}`, { title: 'Spread not placed' });
+      return pos;
+    }
+    let plan;
+    try {
+      plan = planSpread({ side: pos.side, niftyLtp: await niftyLtp(), width: s?.config?.spread?.width || 300, lots: pos.lots, instruments: await loadInstruments(), now });
+    } catch (e) {
+      pos = patchPosition(db, posId, { status: 'failed', error: e.message }, now);
+      await notify(`<b>${escapeHtml(s?.name || '')}</b> · spread not placed\n${escapeHtml(e.message)}`, `Spread not placed: ${e.message}`, { title: 'Spread not placed' });
+      return pos;
+    }
+    const mode = settings.live ? 'live' : 'paper';
+    pos = patchPosition(db, posId, { status: 'opening', mode, optionType: plan.optionType, shortStrike: plan.shortStrike, longStrike: plan.longStrike, expiry: plan.expiry, qty: plan.qty, legs: plan.legs, plan: { niftyLtp: plan.niftyLtp } }, now);
+    const b = broker(settings);
+    const legs = plan.legs.map((l) => ({ ...l }));
+    // 1. Buy leg first.
+    try {
+      legs[0].entry = await b.fill(legs[0], 'BUY');
+    } catch (e) {
+      pos = patchPosition(db, posId, { status: 'failed', legs, error: `Buy leg: ${e.message}` }, clock());
+      await notify(`<b>${escapeHtml(s?.name || '')}</b> · ${SIDE[pos.side]} spread not placed\nBuy leg ${escapeHtml(legs[0].symbol)}: ${escapeHtml(e.message)}`, `Spread not placed. Buy leg ${legs[0].symbol}: ${e.message}`, { title: 'Spread not placed' });
+      return pos;
+    }
+    if (legs[0].entry.partial) legs[1].qty = legs[0].entry.qty; // sell only what is covered
+    // 2. Sell leg, up to 3 attempts.
+    let lastErr = null;
+    for (let a = 0; a < LEG_ATTEMPTS && !legs[1].entry; a += 1) {
+      try { legs[1].entry = await b.fill(legs[1], 'SELL'); } catch (e) { lastErr = e; }
+    }
+    if (!legs[1].entry) {
+      pos = patchPosition(db, posId, { status: 'partial', legs, error: `Sell leg: ${lastErr?.message}` }, clock());
+      await notify(`⚠️ <b>${escapeHtml(s?.name || '')}</b> · sell leg NOT placed\nBought ${escapeHtml(legs[0].symbol)} × ${legs[0].entry.qty} @ ${num(legs[0].entry.price)}; selling ${escapeHtml(legs[1].symbol)} failed ${LEG_ATTEMPTS} times: ${escapeHtml(lastErr?.message || '')}\nThe bought leg is open. Check Kite.`, `Sell leg not placed: ${lastErr?.message}. The bought leg ${legs[0].symbol} is open.`, { title: 'Sell leg failed' });
+      return pos;
+    }
+    pos = patchPosition(db, posId, { status: 'open', legs, openedAt: clock(), error: null }, clock());
+    const credit = r2(legs[1].entry.price - legs[0].entry.price);
+    await notify(
+      `${mode === 'paper' ? '📝 <b>Paper</b> · ' : '🟢 '}<b>${escapeHtml(s?.name || '')}</b> · ${SIDE[pos.side]} spread placed\n${escapeHtml(spreadText(plan))} · ${plan.expiry}\n${legs.map((l) => `${l.role === 'buy' ? 'Bought' : 'Sold'} ${escapeHtml(l.symbol)} × ${l.entry.qty} @ ${num(l.entry.price)}`).join('\n')}\nCredit ${num(credit)} pts · NIFTY ${num(plan.niftyLtp)}`,
+      `${mode === 'paper' ? 'Paper: ' : ''}${spreadText(plan)} ${plan.expiry} placed. Credit ${num(credit)} pts.`,
+      { title: `${s?.name || ''}: spread placed` },
+    );
+    return pos;
+  }
+
+  async function closeSpread(posId, reason) {
+    const now = clock();
+    let pos = getPosition(db, posId);
+    if (!pos || !['open', 'partial'].includes(pos.status)) return pos;
+    const s = getStrategy(db, pos.strategyId);
+    const settings = { ...tradingSettings(db), live: pos.mode === 'live' }; // close the way it was opened
+    pos = patchPosition(db, posId, { status: 'closing', exitReason: reason }, now);
+    const b = broker(settings);
+    const legs = pos.legs.map((l) => ({ ...l }));
+    // Sold leg first (buy it back), then the bought leg.
+    const order = [legs.findIndex((l) => l.role === 'sell'), legs.findIndex((l) => l.role === 'buy')];
+    for (const i of order) {
+      const l = legs[i];
+      if (!l?.entry || l.exit) continue;
+      let err = null;
+      for (let a = 0; a < LEG_ATTEMPTS && !l.exit; a += 1) {
+        try { l.exit = await b.fill({ ...l, qty: l.entry.qty }, l.role === 'sell' ? 'BUY' : 'SELL'); } catch (e) { err = e; }
+      }
+      if (!l.exit) {
+        pos = patchPosition(db, posId, { status: 'open', legs, error: `Close ${l.symbol}: ${err?.message}` }, clock());
+        await notify(`⚠️ <b>${escapeHtml(s?.name || '')}</b> · closing failed\n${escapeHtml(l.symbol)}: ${escapeHtml(err?.message || '')}\nCheck Kite; press Close again on the Live screen.`, `Closing ${l.symbol} failed: ${err?.message}`, { title: 'Close failed' });
+        return pos;
+      }
+    }
+    const pnl = spreadPnl(legs.filter((l) => l.entry));
+    pos = patchPosition(db, posId, { status: 'closed', legs, pnl, closedAt: clock(), error: null, exitRequestedAt: null }, clock());
+    await notify(
+      `${pnl >= 0 ? '🟢' : '🔴'} ${pos.mode === 'paper' ? '<b>Paper</b> · ' : ''}<b>${escapeHtml(s?.name || '')}</b> · spread closed (${escapeHtml(reason)})\n${escapeHtml(spreadText(pos))} · <b>${rupees(pnl)}</b>`,
+      `${pos.mode === 'paper' ? 'Paper: ' : ''}${spreadText(pos)} closed (${reason}). P&L ${rupees(pnl)}.`,
+      { title: `${s?.name || ''}: spread closed` },
+    );
+    return pos;
+  }
+
+  /** Ask before opening (confirm mode). */
+  async function askOpen(s, trade, prefs, now) {
+    const id = randomUUID();
+    db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'awaiting', ?, 0, '[]', ?, ?, ?)`).run(id, s.id, tradingSettings(db).live ? 'live' : 'paper', trade.side, trade.entryTs, prefs.lots, now + CONFIRM_TTL_MS, now, now);
+    let hint = '';
+    try {
+      const plan = planSpread({ side: trade.side, niftyLtp: await niftyLtp(), width: s.config.spread?.width || 300, lots: prefs.lots, instruments: await loadInstruments(), now });
+      hint = `\n${spreadText(plan)} · ${plan.expiry} · ${prefs.lots} lot${prefs.lots > 1 ? 's' : ''} (strikes from NIFTY ${num(plan.niftyLtp)} now)`;
+    } catch { /* shown without strikes */ }
+    await notify(
+      `🔔 <b>${escapeHtml(s.name)}</b> · ${SIDE[trade.side]} entry at ${num(trade.entry)} · SL ${num(trade.stop)}${hint}\nPlace the spread? (valid 15 min)`,
+      `${SIDE[trade.side]} entry at ${num(trade.entry)}. Place the spread?${hint.replace('\n', ' ')}`,
+      { title: `${s.name}: place ${trade.side} spread?`, action: { op: `trade:${id}:open`, label: 'Place spread' }, buttons: [[{ text: 'Place 300W spread', callback_data: `tr:${id}:open` }, { text: 'Skip', callback_data: `tr:${id}:skip` }]], tag: `trade-${id}` },
+    );
+    return id;
+  }
+
+  async function askClose(s, pos, reason, now) {
+    patchPosition(db, pos.id, { exitRequestedAt: now, exitReason: reason }, now);
+    await notify(
+      `🔔 <b>${escapeHtml(s.name)}</b> · strategy exit (${escapeHtml(reason)})\n${escapeHtml(spreadText(pos))} · close the spread?`,
+      `Strategy exit (${reason}). Close ${spreadText(pos)}?`,
+      { title: `${s.name}: close spread?`, action: { op: `trade:${pos.id}:close`, label: 'Close spread' }, buttons: [[{ text: 'Close spread', callback_data: `tr:${pos.id}:close` }]], tag: `trade-${pos.id}` },
+    );
+  }
+
+  /**
+   * The strategy's open trades (from the live engine) → open / close spreads.
+   * @param {object} s       strategy
+   * @param {Array}  desired open trades [{ side, entryTs, entry, stop, target }]
+   * @param {object} ctx     { reason: 'touch'|'close', exitReason? }
+   */
+  function reconcile(s, desired, ctx = {}) {
+    return serial(s.id, async () => {
+      const now = clock();
+      const prefs = strategyPrefs(db, s.id);
+      if (prefs.mode === 'alerts') return;
+      const want = new Map((desired || []).map((t) => [`${t.side}:${t.entryTs}`, t]));
+      const mine = db.prepare("SELECT * FROM trade_positions WHERE strategy_id = ? AND status IN ('awaiting','opening','open','partial','closing')").all(s.id).map(rowToPosition);
+
+      // Ended trades: close (auto) or ask (confirm); stale questions expire.
+      for (const p of mine) {
+        if (want.has(`${p.side}:${p.signalTs}`)) continue;
+        if (p.status === 'awaiting') { patchPosition(db, p.id, { status: 'expired', error: 'The strategy no longer has this trade' }, now); continue; }
+        if (!['open', 'partial'].includes(p.status)) continue;
+        const reason = ctx.exitReason || 'strategy exit';
+        if (prefs.mode === 'auto') await closeSpread(p.id, reason);
+        else if (!p.exitRequestedAt) await askClose(s, p, reason, now);
+      }
+      for (const p of mine) if (p.status === 'awaiting' && p.expiresAt < now) patchPosition(db, p.id, { status: 'expired', error: 'Not confirmed in 15 minutes' }, now);
+
+      // New trades since trading was switched on: open (auto) or ask (confirm). Never the same trade twice.
+      for (const t of want.values()) {
+        if (!(t.entryTs >= (prefs.since || 0) - 15 * 60000)) continue;
+        const seen = db.prepare('SELECT 1 FROM trade_positions WHERE strategy_id = ? AND side = ? AND signal_ts = ?').get(s.id, t.side, t.entryTs);
+        if (seen) continue;
+        if (prefs.mode === 'auto') {
+          const id = randomUUID();
+          db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'planned', ?, 0, '[]', ?, ?)`).run(id, s.id, tradingSettings(db).live ? 'live' : 'paper', t.side, t.entryTs, prefs.lots, now, now);
+          await openSpread(id);
+        } else {
+          await askOpen(s, t, prefs, now);
+        }
+      }
+    }).catch((e) => log.warn?.(`[TRADE] ${s.name}: ${e.message}`));
+  }
+
+  /** A button press (Telegram / desktop / Live screen): "<id>:open|skip|close". */
+  async function act(op) {
+    const [, id, what] = String(op).match(/^(?:trade|tr):([\w-]+):(open|skip|close)$/) || [];
+    if (!id) throw Object.assign(new Error('Unknown action'), { status: 400 });
+    const pos = getPosition(db, id);
+    if (!pos) throw Object.assign(new Error('Trade not found'), { status: 404 });
+    if (what === 'skip') {
+      if (pos.status !== 'awaiting') return { message: `Already ${pos.status}`, position: pos };
+      return { message: 'Skipped', position: patchPosition(db, id, { status: 'skipped', error: 'Skipped by you' }) };
+    }
+    if (what === 'open') {
+      if (pos.status !== 'awaiting') return { message: `Already ${pos.status}`, position: pos };
+      if (pos.expiresAt < clock()) return { message: 'Expired', position: patchPosition(db, id, { status: 'expired', error: 'Not confirmed in 15 minutes' }) };
+      const p = await serial(pos.strategyId, () => openSpread(id));
+      return { message: p.status === 'open' ? 'Spread placed' : `Not placed: ${p.error}`, position: p };
+    }
+    if (!['open', 'partial'].includes(pos.status)) return { message: `Already ${pos.status}`, position: pos };
+    const p = await serial(pos.strategyId, () => closeSpread(id, pos.exitReason || 'closed by you'));
+    return { message: p.status === 'closed' ? `Closed · ${rupees(p.pnl)}` : `Not closed: ${p.error}`, position: p };
+  }
+
+  /** Tokens the live feed should follow: NIFTY 50 (strikes) and every open leg (P&L). */
+  function feedTokens() {
+    const anyOn = listStrategies(db).some((s) => s.status === 'active' && strategyPrefs(db, s.id).mode !== 'alerts');
+    const legs = db.prepare("SELECT legs FROM trade_positions WHERE status IN ('opening','open','partial','closing')").all().flatMap((r) => P(r.legs) || []);
+    return [...new Set([...(anyOn ? [NIFTY_TOKEN] : []), ...legs.map((l) => l.token)])];
+  }
+
+  return { reconcile, act, openSpread, closeSpread, feedTokens, blockedReason, wanted: (id) => strategyPrefs(db, id).mode !== 'alerts' };
+}
+
+// ---------- /api/trading ----------
+
+export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
+  const r = express.Router();
+  const json = express.json();
+  const fail = (res, e) => res.status(e.status || 500).json({ error: e.message, errors: e.errors });
+
+  // Notification button: no login, a signature per action instead.
+  r.post('/act', json, async (req, res) => {
+    const { op, sig } = req.body || {};
+    if (!checkActionSignature(db, String(op || ''), sig)) return res.status(403).json({ error: 'Not allowed' });
+    try { res.json(await trader.act(op)); } catch (e) { fail(res, e); }
+  });
+
+  r.use(requireSession(db, verifyToken));
+
+  r.get('/state', (req, res) => {
+    const now = Date.now();
+    const positions = listPositions(db, { since: now - 7 * 86400000 }).map((p) => {
+      const marks = Object.fromEntries((p.legs || []).map((l) => [l.token, quote(l.token)?.ltp]));
+      return { ...p, livePnl: ['open', 'partial', 'closing'].includes(p.status) ? spreadPnl(p.legs.filter((l) => l.entry), marks) : null };
+    });
+    const strategies = listStrategies(db).map((s) => ({ id: s.id, name: s.name, status: s.status, ...strategyPrefs(db, s.id) }));
+    res.json({
+      settings: tradingSettings(db),
+      orderRoute: process.env.KITE_ORDER_PROXY ? 'proxy' : 'direct',
+      realisedToday: realisedToday(db, now),
+      openLots: openLots(db),
+      strategies,
+      positions,
+    });
+  });
+
+  r.put('/settings', json, (req, res) => {
+    try { res.json(saveTradingSettings(db, req.body || {})); } catch (e) { fail(res, e); }
+  });
+
+  r.put('/strategies/:id', json, (req, res) => {
+    if (!getStrategy(db, req.params.id)) return res.status(404).json({ error: 'Strategy not found' });
+    try { res.json(saveStrategyPrefs(db, req.params.id, req.body || {})); } catch (e) { fail(res, e); }
+  });
+
+  r.post('/positions/:id/:what', async (req, res) => {
+    if (!['open', 'skip', 'close'].includes(req.params.what)) return res.status(404).json({ error: 'Unknown action' });
+    try { res.json(await trader.act(`trade:${req.params.id}:${req.params.what}`)); } catch (e) { fail(res, e); }
+  });
+
+  return r;
+}

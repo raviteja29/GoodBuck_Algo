@@ -34,6 +34,14 @@ function ensureSecret(db) {
   return getMeta(db, KEYS).secret;
 }
 
+/** Signature for a notification button that acts without a login (e.g. trade:<id>:open). */
+export const actionSignature = (db, action) => crypto.createHmac('sha256', vapidKeys(db).secret).update(`act:${action}`).digest('hex').slice(0, 32);
+export function checkActionSignature(db, action, sig) {
+  const want = Buffer.from(actionSignature(db, action));
+  const got = Buffer.from(String(sig || ''));
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
 /** Signature for the notification's "Turn off" button (one alert id). */
 export const offSignature = (db, alertId) => crypto.createHmac('sha256', vapidKeys(db).secret).update(`off:${alertId}`).digest('hex').slice(0, 32);
 export function checkOffSignature(db, alertId, sig) {
@@ -64,12 +72,14 @@ export const hasSubscription = (db, endpoint) => !!db.prepare('SELECT 1 FROM pus
  */
 export function createPush(db, { sendNotification = (...a) => webpush.sendNotification(...a), log = console } = {}) {
   /** Push to every saved browser. Returns how many got it; throws if none did. */
-  async function send({ title, body, alertId = null, tag, url = '/' }) {
+  /** action: { op, label } adds a button that POSTs /api/trading/act (e.g. "Place 300W spread"). */
+  async function send({ title, body, alertId = null, tag, url = '/', action = null }) {
     const subs = db.prepare('SELECT endpoint, keys FROM push_subscriptions').all();
     if (!subs.length) throw new Error('Desktop notifications are not turned on');
     const keys = vapidKeys(db);
     const subject = process.env.VAPID_SUBJECT || getMeta(db, 'webpush_subject') || 'https://goodbuck.invalid';
-    const payload = JSON.stringify({ title, body, tag: tag || (alertId ? `alert-${alertId}` : 'goodbuck'), url, alertId, sig: alertId ? offSignature(db, alertId) : null });
+    const act = action ? { op: action.op, label: action.label, sig: actionSignature(db, action.op) } : null;
+    const payload = JSON.stringify({ title, body, tag: tag || (alertId ? `alert-${alertId}` : 'goodbuck'), url, alertId, sig: alertId ? offSignature(db, alertId) : null, act });
     let ok = 0;
     let lastErr = null;
     for (const s of subs) {

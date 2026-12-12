@@ -25,6 +25,8 @@ import { createTelegram, publicTelegramConfig, saveTelegramConfig } from './tele
 import { createPush } from './push.js';
 import { createPriceFeed } from './priceFeed.js';
 import { createLiveEngine, liveRouter } from './live.js';
+import { createTrader, tradingRouter } from './trading.js';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 
 // ES module __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
@@ -173,7 +175,8 @@ app.use('/api/backtests', backtestsRouter(db, { verifyToken, kiteFor }));
 app.use('/api/options', optionsRouter(db, { verifyToken, dbPath: process.env.DB_PATH || DEFAULT_DB_PATH }));
 
 // Crossover alerts -> Telegram (checked on the server, so the app can be closed)
-const telegram = createTelegram(db, telegramHooks(db));
+let trader = null;
+const telegram = createTelegram(db, { ...telegramHooks(db), onTradeAction: async (data) => (await trader.act(data)).message });
 const push = createPush(db);
 const alertInstruments = () => loadInstruments(false, 'alerts');
 // Live LTP for price alerts (our own socket; KiteTicker is shared with the browser's charts).
@@ -185,7 +188,20 @@ const priceFeed = createPriceFeed({
 });
 alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push, feed: priceFeed });
 // Phase 3: strategies switched On run live (same Cross Pullback code as the backtest).
-liveEngine = createLiveEngine(db, { kiteFor, feed: priceFeed, telegram, push });
+// Phase 3 (D): trade the live signals as NIFTY 300W spreads (paper until switched to live).
+// Kite takes orders only from a registered static IP (since 1 Apr 2026): KITE_ORDER_PROXY
+// (an https proxy with a fixed IP) carries the order calls; quotes and data go direct.
+const kiteOrdersFor = (token, { orders = false } = {}) => {
+  const kc = kiteFor(token);
+  if (orders && process.env.KITE_ORDER_PROXY) {
+    kc.requestInstance.defaults.httpsAgent = new HttpsProxyAgent(process.env.KITE_ORDER_PROXY);
+    kc.requestInstance.defaults.proxy = false;
+  }
+  return kc;
+};
+trader = createTrader(db, { kiteFor: kiteOrdersFor, loadInstruments: alertInstruments, quote: (t) => liveEngine?.quote(t), telegram, push });
+liveEngine = createLiveEngine(db, { kiteFor, feed: priceFeed, telegram, push, trader });
+app.use('/api/trading', tradingRouter(db, { verifyToken, trader, quote: (t) => liveEngine?.quote(t) }));
 app.use('/api/live', liveRouter(db, { verifyToken, engine: liveEngine }));
 app.use('/api/alerts', alertsRouter(db, { verifyToken, engine: alertEngine, telegram, push, loadInstruments: alertInstruments, telegramApi: { publicTelegramConfig, saveTelegramConfig } }));
 

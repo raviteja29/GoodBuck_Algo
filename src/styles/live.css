@@ -35,3 +35,21 @@
 .gb-live-table td:last-child { min-width: 320px; line-height: 1.45; color: var(--gb-text-2); }
 .gb-live-table td:nth-child(2) { white-space: nowrap; }
 .gb-live-table td.gb-live-nowrap { white-space: nowrap; }
+
+/* Trading */
+.gb-live-row { flex-direction: column; align-items: stretch; gap: 0; }
+.gb-live-row-top { display: flex; align-items: center; gap: 16px; }
+.gb-live-trade-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 0 0 10px 16px; flex: 1 1 100%; }
+.gb-live-trade-ctl .gb-segmented button { font-size: 13px; }
+.gb-live-lots { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--gb-text-2); }
+.gb-live-lots input, .gb-live-field input { width: 84px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--gb-separator); background: var(--gb-fill); color: var(--gb-text); font: inherit; font-variant-numeric: tabular-nums; }
+.gb-live-settings { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.gb-live-settings-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.gb-live-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px 20px; }
+.gb-live-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--gb-text-2); }
+.gb-live-field input { width: 100%; max-width: 160px; }
+.gb-live-small { font-size: 12px; margin: 2px 0 0; }
+.gb-live-ask td { background: rgba(255, 159, 10, 0.07); }
+.gb-live-stage.is-open { background: rgba(48, 209, 88, 0.16); color: var(--gb-green); }
+.gb-live-stage.is-awaiting, .gb-live-stage.is-partial { background: rgba(255, 159, 10, 0.16); color: var(--gb-orange); }
+.gb-live-stage.is-failed { background: rgba(255, 69, 58, 0.16); color: var(--gb-red); }
