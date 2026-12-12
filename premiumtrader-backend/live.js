@@ -216,7 +216,7 @@ export function listSignals(db, { from = 0, to = Date.now() + DAY_MS, strategyId
  *   telegram, push                             delivery (alerts use the same)
  *   fetchHistoricalFor(session) (tests)        overrides kiteFor
  */
-export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null, feed = null, telegram = null, push = null, log = console, now: clock = () => Date.now() } = {}) {
+export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null, feed = null, telegram = null, push = null, trader = null, log = console, now: clock = () => Date.now() } = {}) {
   // Live quotes for the Live screen's chart: GIFT NIFTY always (while logged in), plus every strategy's instrument.
   const quotes = new Map();   // token -> { ltp, ts, bars: [{ ts, open, high, low, close }] } (15m candles from ticks, last few)
   const sources = new Map();  // `${token}:${tf}` -> { token, tf, barMs, nextFetchAt, lastTickAt, forming, lastBarTs, ltp }
@@ -283,7 +283,12 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
             if (res.error) log.warn?.(`[LIVE] ${s.name}: ${res.error}`);
           }
         }
-        runs.set(s.id, { strategy: s, state: r.state, watch: r.watch, lastBarTs: r.lastBarTs, formingTs: r.formingTs, error: null, ranAt: now });
+        runs.set(s.id, { strategy: s, state: r.state, watch: r.watch, lastBarTs: r.lastBarTs, formingTs: r.formingTs, error: null, ranAt: now, candles, from: loadFrom, src });
+        // Trading: hold exactly the strategy's open trades as of this close (same as the backtest).
+        if (trader?.wanted(s.id)) {
+          const lastExit = fresh.filter((e) => e.kind === 'exit').at(-1);
+          trader.reconcile(s, r.state.open, { reason: 'close', exitReason: lastExit?.trade?.exitReason });
+        }
         // The candle closed a few seconds before this run: a level already passed in that time still alerts.
         const f = src.forming;
         if (f && f.ts === r.formingTs) {
@@ -326,7 +331,7 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
       for (const key of [...sources.keys()]) if (!bySource.has(key)) sources.delete(key);
 
       const session = loadKiteSession(db, now);
-      if (feed) feed.sync(session?.access_token || null, [...new Set([GIFT_TOKEN, ...[...bySource.keys()].map((k) => sources.get(k).token)])], 'live');
+      if (feed) feed.sync(session?.access_token || null, [...new Set([GIFT_TOKEN, ...[...bySource.keys()].map((k) => sources.get(k).token), ...(trader ? trader.feedTokens() : [])])], 'live');
       if (!session) {
         for (const s of supported) {
           const prev = runs.get(s.id);
@@ -395,7 +400,28 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
     }
   }
 
+  /**
+   * What the strategy holds if the forming candle closed right now at `ltp`:
+   * the same engine run on the closed candles plus the forming one so far.
+   */
+  function simulateNow(run, ltp, now) {
+    const f = run.src?.forming;
+    const live = f && f.ts === run.formingTs ? f : { open: ltp, high: ltp, low: ltp };
+    const bar = { time: run.formingTs, open: live.open, high: Math.max(live.high, ltp), low: Math.min(live.low, ltp), close: ltp, volume: 0 };
+    const r = evaluate({ candles: [...run.candles, bar], config: run.strategy.config, from: run.from, to: todayIST(now) });
+    return r;
+  }
+
   function touch(s, w, ltp, now, barTs, token) {
+    // Trading acts on the tick (as the backtest assumes: entries fill at the touch price).
+    const run = runs.get(s.id);
+    if (trader?.wanted(s.id) && run?.candles) {
+      try {
+        const sim = simulateNow(run, ltp, now);
+        const exited = sim.events.filter((e) => e.kind === 'exit' && e.barTs === run.formingTs).at(-1);
+        trader.reconcile(s, sim.state.open, { reason: 'touch', exitReason: exited?.trade?.exitReason });
+      } catch (e) { log.warn?.(`[LIVE] ${s.name}: ${e.message}`); }
+    }
     const id = `${s.id}:touch:${w.kind}:${w.side}:${barTs}`;
     if (firing.has(id)) return;
     firing.add(id);

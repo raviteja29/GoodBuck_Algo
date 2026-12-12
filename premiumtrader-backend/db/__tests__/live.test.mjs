@@ -258,3 +258,53 @@ test('with every strategy off, GIFT NIFTY 15m candles are still kept fresh for t
   assert.deepEqual(asked, [[GIFT_TOKEN, 'minute']]);
   assert.equal(engine.status(now).strategies.length, 0);
 });
+
+test('trading hook: at each candle close the trader gets exactly the strategy\'s open trades', async () => {
+  const db = openDb(':memory:');
+  createStrategy(db, { name: 'T', config: CONFIG, status: 'active' });
+  const got = [];
+  const trader = { wanted: () => true, reconcile: (s, open, ctx) => got.push({ open, ctx }), feedTokens: () => [256265] };
+  const clock = { now: SERIES[1800].time + 20000 };
+  const engine = createLiveEngine(db, {
+    fetchHistoricalFor: () => async (token, interval, f) => SERIES.filter((c) => c.time >= Date.parse(`${f.slice(0, 10)}T00:00:00+05:30`) && c.time <= clock.now).map((c) => ({ ...c, date: new Date(c.time) })),
+    trader, now: () => clock.now, log: { warn() {} },
+  });
+  for (let k = 1800; k < 2000; k += 1) {
+    clock.now = SERIES[k].time + 6000;
+    saveKiteSession(db, { access_token: 'tok', user_id: 'U1' }, clock.now);
+    await engine.tick(clock.now);
+  }
+  assert.ok(got.length >= 150, 'called at every close');
+  const closed = SERIES.slice(0, 1999);
+  const expected = runCrossPullback({ candles: closed, from: ymd(START), to: ymd(SERIES[1999].time), config: CONFIG }).trades.filter((t) => t.exitReason === 'end of test');
+  assert.deepEqual(got.at(-1).open.map((t) => [t.side, t.entryTs]), expected.map((t) => [t.side, t.entryTs]));
+  assert.ok(got.some((g) => g.open.length > 0), 'some closes had an open trade');
+});
+
+test('trading hook: a tick at the touch level hands the trader the new entry right away (before the close)', async () => {
+  const db = openDb(':memory:');
+  createStrategy(db, { name: 'T', config: CONFIG, status: 'active' });
+  const got = [];
+  const trader = { wanted: () => true, reconcile: (s, open, ctx) => got.push({ open, ctx }), feedTokens: () => [] };
+  const clock = { now: 0 };
+  const engine = createLiveEngine(db, {
+    fetchHistoricalFor: () => async (token, interval, f) => SERIES.filter((c) => c.time >= Date.parse(`${f.slice(0, 10)}T00:00:00+05:30`) && c.time <= clock.now).map((c) => ({ ...c, date: new Date(c.time) })),
+    trader, now: () => clock.now, log: { warn() {} },
+  });
+  let w = null;
+  let k = 1800;
+  for (; k < 2500 && !w; k += 1) {
+    clock.now = SERIES[k].time + 6000;
+    saveKiteSession(db, { access_token: 'tok', user_id: 'U1' }, clock.now);
+    await engine.tick(clock.now);
+    w = engine.status(clock.now).strategies[0].watch.find((x) => x.kind === 'first-touch' || x.kind === 're-entry') || null;
+  }
+  assert.ok(w, 'found an entry level');
+  const before = got.length;
+  const formingTs = SERIES[k - 1].time;
+  engine.onPrice(CONFIG.instrument.token, w.dir === 'up' ? w.price - 3 : w.price + 3, formingTs + 60000);
+  engine.onPrice(CONFIG.instrument.token, w.dir === 'up' ? w.price + 0.5 : w.price - 0.5, formingTs + 120000);
+  const call = got.slice(before).find((g) => g.ctx.reason === 'touch');
+  assert.ok(call, 'reconciled on the tick');
+  assert.ok(call.open.some((t) => t.side === w.side && t.entryTs === formingTs), 'the new entry is in the forming candle');
+});

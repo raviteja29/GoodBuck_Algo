@@ -8,20 +8,30 @@ self.addEventListener('push', (event) => {
   let d = {};
   try { d = event.data ? event.data.json() : {}; } catch { d = { title: 'GoodBuck', body: event.data?.text() || '' }; }
   const isAlert = !!(d.alertId && d.sig);
+  const act = d.act && d.act.op && d.act.sig ? d.act : null; // e.g. "Place 300W spread"
   event.waitUntil(self.registration.showNotification(d.title || 'GoodBuck', {
     body: d.body || '',
     tag: d.tag || 'goodbuck',
     renotify: true,             // a reminder pops up again instead of replacing silently
-    requireInteraction: isAlert, // stays on screen until you act on it
+    requireInteraction: isAlert || !!act, // stays on screen until you act on it
     icon: '/vite.svg',
-    data: { url: d.url || '/#alerts', alertId: d.alertId, sig: d.sig },
-    actions: isAlert ? [{ action: 'off', title: 'Turn off' }, { action: 'open', title: 'Open' }] : [],
+    data: { url: d.url || '/#alerts', alertId: d.alertId, sig: d.sig, act },
+    actions: act ? [{ action: 'act', title: act.label }, { action: 'open', title: 'Open' }]
+      : isAlert ? [{ action: 'off', title: 'Turn off' }, { action: 'open', title: 'Open' }] : [],
   }));
 });
 
 self.addEventListener('notificationclick', (event) => {
-  const { url, alertId, sig } = event.notification.data || {};
+  const { url, alertId, sig, act } = event.notification.data || {};
   event.notification.close();
+  if (event.action === 'act' && act) {
+    event.waitUntil(fetch('/api/trading/act', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: act.op, sig: act.sig }),
+    }).then((r) => r.json()).then((r) => self.registration.showNotification('GoodBuck', { body: r.message || r.error || 'Done', tag: 'trade-result' })).catch(() => {}));
+    return;
+  }
   if (event.action === 'off' && alertId) {
     event.waitUntil(fetch('/api/alerts/push/off', {
       method: 'POST',

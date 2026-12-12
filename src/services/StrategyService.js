@@ -175,4 +175,9 @@ export const LiveService = {
   status: () => live('/status'),
   signals: (from) => live(`/signals${from ? `?from=${from}` : ''}`),
   quote: (token) => live(`/quote?token=${encodeURIComponent(token)}`),
+  // Trading (PR D): 300W spreads from live signals.
+  trading: () => request('GET', '/state', undefined, '/api/trading'),
+  saveTradingSettings: (patch) => request('PUT', '/settings', patch, '/api/trading'),
+  saveStrategyTrading: (id, patch) => request('PUT', `/strategies/${encodeURIComponent(id)}`, patch, '/api/trading'),
+  positionAction: (id, what) => request('POST', `/positions/${encodeURIComponent(id)}/${what}`, undefined, '/api/trading'),
 };

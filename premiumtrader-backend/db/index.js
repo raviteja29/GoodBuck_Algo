@@ -221,6 +221,38 @@ const MIGRATIONS = [
   `
   UPDATE candle_days SET complete = 0 WHERE instrument_token = 291849 AND day >= '2026-11-30';
   `,
+
+  // 11 — spreads traded from live signals (paper or real). One row per strategy trade
+  //      (strategy_id, side, signal_ts = the strategy's entry candle), so a trade is never placed twice.
+  `
+  CREATE TABLE trade_positions (
+    id                 TEXT PRIMARY KEY,
+    strategy_id        TEXT,
+    mode               TEXT NOT NULL CHECK (mode IN ('paper','live')),
+    side               TEXT NOT NULL CHECK (side IN ('short','long')),
+    signal_ts          INTEGER NOT NULL,
+    status             TEXT NOT NULL,       -- awaiting|planned|opening|open|partial|closing|closed|failed|skipped|expired
+    option_type        TEXT,
+    short_strike       REAL,
+    long_strike        REAL,
+    expiry             TEXT,
+    lots               INTEGER NOT NULL,
+    qty                INTEGER NOT NULL DEFAULT 0,
+    legs               TEXT NOT NULL DEFAULT '[]',  -- JSON [{ role, symbol, token, qty, entry:{orderId,price,qty}, exit:{...} }]
+    plan               TEXT,
+    pnl                REAL,
+    exit_reason        TEXT,
+    error              TEXT,
+    exit_requested_at  INTEGER,
+    expires_at         INTEGER,
+    opened_at          INTEGER,
+    closed_at          INTEGER,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL,
+    UNIQUE (strategy_id, side, signal_ts)
+  );
+  CREATE INDEX trade_positions_status ON trade_positions(status, updated_at DESC);
+  `,
 ];
 
 export function openDb(file = process.env.DB_PATH || DEFAULT_DB_PATH) {

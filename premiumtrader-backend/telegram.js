@@ -72,15 +72,17 @@ export async function tgCall(botToken, method, body, { timeoutMs = 15000, fetchI
  *   onOffAll() => Promise<string>                /off command
  *   onStatus() => Promise<string>                /status command
  */
-export function createTelegram(db, { onTurnOff, onOffAll, onStatus, log = console, fetchImpl } = {}) {
+export function createTelegram(db, { onTurnOff, onOffAll, onStatus, onTradeAction, log = console, fetchImpl } = {}) {
   let running = false;
   let offset = 0;
 
-  async function send(text, { alertId = null, silent = false } = {}) {
+  /** buttons: [[{ text, callback_data }]] rows, e.g. "Place 300W spread" on a trade alert. */
+  async function send(text, { alertId = null, silent = false, buttons = null } = {}) {
     const { botToken, chatId } = telegramConfig(db);
     if (!botToken || !chatId) throw new Error('Telegram is not set up');
     const body = { chat_id: chatId, text, parse_mode: 'HTML', disable_notification: silent, link_preview_options: { is_disabled: true } };
     if (alertId) body.reply_markup = { inline_keyboard: [[{ text: 'Turn off this alert', callback_data: `off:${alertId}` }]] };
+    if (buttons?.length) body.reply_markup = { inline_keyboard: buttons };
     return tgCall(botToken, 'sendMessage', body, { fetchImpl });
   }
 
@@ -105,7 +107,10 @@ export function createTelegram(db, { onTurnOff, onOffAll, onStatus, log = consol
     if (cb) {
       const fromChat = String(cb.message?.chat?.id ?? '');
       let answer = 'Not allowed';
-      if (fromChat === String(chatId) && cb.data?.startsWith('off:')) {
+      if (fromChat === String(chatId) && cb.data?.startsWith('tr:')) {
+        answer = (await onTradeAction?.(cb.data).catch((e) => e.message)) || 'Not found';
+        await tgCall(botToken, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cb.message.message_id, reply_markup: { inline_keyboard: [] } }, { fetchImpl }).catch(() => {});
+      } else if (fromChat === String(chatId) && cb.data?.startsWith('off:')) {
         answer = (await onTurnOff?.(cb.data.slice(4))) || 'Alert not found';
         // Drop the button from the message that was pressed.
         await tgCall(botToken, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cb.message.message_id, reply_markup: { inline_keyboard: [] } }, { fetchImpl }).catch(() => {});

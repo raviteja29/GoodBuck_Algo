@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import StrategyService, { LiveService, OptionsService } from '../../services/StrategyService';
 import CandleChart from './CandleChart';
+import LiveTrading, { StrategyTradingControls } from './LiveTrading';
 import '../../styles/live.css';
 
 // Phase 3 Live screen: strategies switched On run on the server (same rules as the
@@ -72,11 +73,12 @@ const WATCH_STYLE = {
   target: { color: '#30D158', title: 'Target' },
 };
 
-function StrategyRow({ s, selected, onSelect, onToggle, busy }) {
+function StrategyRow({ s, selected, onSelect, onToggle, busy, prefs, onTradingSaved, onError }) {
   const on = s.status === 'active';
   const phase = on ? phaseText(s.live) : null;
   return (
     <div className={`gb-live-row${selected ? ' is-selected' : ''}`}>
+      <div className="gb-live-row-top">
       <button type="button" className="gb-live-main" onClick={() => onSelect(s.id)} aria-pressed={selected} disabled={!on}>
         <span className="gb-live-name">
           <span className={`gb-live-dot${on ? (s.live?.error ? ' is-warn' : ' is-on') : ''}`} aria-hidden="true" />
@@ -86,6 +88,7 @@ function StrategyRow({ s, selected, onSelect, onToggle, busy }) {
         {phase && <span className={`gb-live-phase is-${phase.tone}`}>{phase.text}</span>}
         {!s.supported && <span className="gb-muted gb-live-summary">Live runs support Cross Pullback strategies only.</span>}
       </button>
+
       <label className="gb-switch-label">
         {on ? 'On' : 'Off'}
         <input
@@ -97,6 +100,8 @@ function StrategyRow({ s, selected, onSelect, onToggle, busy }) {
           aria-label={`Run ${s.name} live`}
         />
       </label>
+      </div>
+      {on && s.supported && <StrategyTradingControls s={s} prefs={prefs} onSaved={onTradingSaved} onError={onError} />}
     </div>
   );
 }
@@ -112,6 +117,13 @@ export default function LivePage() {
   const [error, setError] = useState(null);
 
   const loadStatus = useCallback(() => LiveService.status().then((d) => { setStatus(d); setError(null); }).catch((e) => setError(e.message)), []);
+  const [trading, setTrading] = useState(null);
+  const loadTrading = useCallback(() => LiveService.trading().then(setTrading).catch(() => {}), []);
+  useEffect(() => {
+    loadTrading();
+    const t = setInterval(() => document.visibilityState === 'visible' && loadTrading(), 3000);
+    return () => clearInterval(t);
+  }, [loadTrading]);
   const loadSignals = useCallback(() => LiveService.signals(Date.now() - 7 * 86400000).then((d) => setSignals(d.signals)).catch(() => {}), []);
 
   // Status every 5 s, signals every 10 s, the live price every second, saved candles every minute.
@@ -143,7 +155,7 @@ export default function LivePage() {
 
   const toggle = async (s) => {
     const on = s.status !== 'active';
-    if (on && !window.confirm(`Run “${s.name}” live?\n\nIt will send touch and confirmed alerts to Telegram and desktop. No orders are placed.`)) return;
+    if (on && !window.confirm(`Run “${s.name}” live?\n\nIt will send touch and confirmed alerts to Telegram and desktop. Trading stays at “Alerts only” until you choose Confirm or Auto.`)) return;
     setBusy(s.id);
     try {
       await StrategyService.update(s.id, { status: on ? 'active' : 'paused' });
@@ -179,7 +191,7 @@ export default function LivePage() {
       <div className="gb-page-head">
         <div>
           <h1 className="gb-title">Live</h1>
-          <p className="gb-subtitle">Strategies switched On run on the server with the same rules as the backtest. A touch alert goes out on the first live price at a level; the confirmed alert follows when the candle closes. Alerts only, no orders.</p>
+          <p className="gb-subtitle">Strategies switched On run on the server with the same rules as the backtest. A touch alert goes out on the first live price at a level; the confirmed alert follows when the candle closes. Each strategy can also trade its signals as a NIFTY 300W spread: Confirm asks first, Auto places it.</p>
         </div>
       </div>
 
@@ -206,11 +218,14 @@ export default function LivePage() {
           {strategies.map((s, i) => (
             <React.Fragment key={s.id}>
               {i > 0 && <div className="gb-sep" />}
-              <StrategyRow s={s} selected={selected?.id === s.id} onSelect={setSelectedId} onToggle={toggle} busy={busy === s.id} />
+              <StrategyRow s={s} selected={selected?.id === s.id} onSelect={setSelectedId} onToggle={toggle} busy={busy === s.id}
+                prefs={trading?.strategies?.find((x) => x.id === s.id)} onTradingSaved={loadTrading} onError={setError} />
             </React.Fragment>
           ))}
         </div>
       </section>
+
+      <LiveTrading state={trading} reload={loadTrading} names={nameOf} />
 
       <section aria-labelledby="lv-chart" className="gb-section">
         <div className="gb-section-head">
