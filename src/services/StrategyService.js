@@ -182,5 +182,6 @@ export const LiveService = {
   positionAction: (id, what) => request('POST', `/positions/${encodeURIComponent(id)}/${what}`, undefined, '/api/trading'),
   // Triggers: what a spread trigger would trade now, and exit rules on an open spread.
   preview: ({ kind, bias, lots }) => request('GET', `/preview?kind=${kind}&bias=${bias}&lots=${lots}`, undefined, '/api/trading'),
+  history: (days = 30) => request('GET', `/history?days=${days}`, undefined, '/api/trading'),
   setExits: (id, exits) => request('PUT', `/positions/${encodeURIComponent(id)}/exits`, { exits }, '/api/trading'),
 };

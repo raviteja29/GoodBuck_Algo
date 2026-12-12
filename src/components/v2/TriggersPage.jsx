@@ -4,10 +4,8 @@ import { LiveService } from '../../services/StrategyService';
 import { Row } from './StrategyBuilder';
 import { Segmented, InstrumentSearch, LineInput, OpSelect } from './AlertParts';
 import { GIFT, TIMEFRAMES, WATCH, OPS, fmt, when, whenSec, lineName, targetName } from './alertUtils';
-import { DesktopCard, TelegramCard } from './NotifySetup';
 import ExitRules from './ExitRules';
 import { cleanExits } from './exitRuleUtils';
-import { TradingSettings } from './LiveTrading';
 import '../../styles/alerts.css';
 import '../../styles/live.css';
 import '../../styles/triggers.css';
@@ -450,18 +448,7 @@ const TriggersPage = () => {
         </section>
       )}
 
-      {trading && (
-        <details className="gb-details gb-section">
-          <summary>Trading settings (paper / real, stop, limits)</summary>
-          <TradingSettings state={trading} reload={loadTrading} onError={setError} />
-        </details>
-      )}
-
-      <details className="gb-details gb-section">
-        <summary>Where messages go (Telegram, desktop pop-ups)</summary>
-        <DesktopCard />
-        <TelegramCard />
-      </details>
+      <p className="gb-muted gb-live-small">Paper or real orders, limits, Telegram and desktop pop-ups: <a href="#settings">Settings</a>.</p>
 
       {events.length > 0 && (
         <details className="gb-details gb-section">

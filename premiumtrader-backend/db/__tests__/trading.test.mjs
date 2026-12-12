@@ -380,3 +380,15 @@ test('exits: set on an open spread through the API; a closed spread refuses', as
   assert.equal(listPositions(x.db)[0].status, 'closed');
   assert.throws(() => x.trader.setExits(p.id, []), /closed/);
 });
+
+test('history: spreads with where they came from (trigger or strategy); unanswered questions left out', async () => {
+  const { tradeHistory } = await import('../../trading.js');
+  const x = exitSetup();
+  await x.open();
+  x.db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, created_at, updated_at)
+    VALUES ('q1', NULL, 'paper', 'long', 1, 'awaiting', 1, 0, '[]', ?, ?)`).run(NOW, NOW);
+  const h = tradeHistory(x.db, { now: NOW + 1000 });
+  assert.equal(h.length, 1);
+  assert.deepEqual(h[0].source, { type: 'trigger', name: 'Breakout' });
+  assert.equal(tradeHistory(x.db, { days: 1, now: NOW + 2 * 86400000 }).length, 0);
+});
