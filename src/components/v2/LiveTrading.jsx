@@ -70,7 +70,7 @@ function TradingSettings({ state, reload, onError }) {
       </div>
       {st.stopped && <div className="gb-note gb-note-warn" role="status"><b>Trading is stopped.</b><span>No new spreads; open ones still close on their exits.</span></div>}
       {st.live && state.orderRoute === 'direct' && (
-        <div className="gb-note gb-note-warn" role="status"><b>Real orders need a static IP.</b><span>Kite only accepts API orders from the IP registered in your Kite developer profile. This server has no static-IP route set (KITE_ORDER_PROXY), so Kite will likely reject orders.</span></div>
+        <div className="gb-note gb-note-warn" role="status"><b>Real orders need a static IP.</b><span>Kite only accepts API orders from the IP registered in your Kite developer profile, and this server isn't set up as that IP, so Kite will likely reject orders.</span></div>
       )}
       <div className="gb-live-fields">
         {field('maxLots', 'Max lots open', 'All spreads together')}
