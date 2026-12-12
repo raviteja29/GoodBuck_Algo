@@ -5,7 +5,7 @@ import { saveKiteSession } from '../../kiteSession.js';
 import { createStrategy, updateStrategy } from '../../strategies.js';
 import { DEFAULT_CROSS_CONFIG } from '../../strategy/config.js';
 import { runCrossPullback } from '../../strategy/rules/crossPullback.js';
-import { evaluate, closedOnly, createLiveEngine, listSignals } from '../../live.js';
+import { evaluate, closedOnly, createLiveEngine, listSignals, liveRouter, saveSignal, GIFT_TOKEN } from '../../live.js';
 import { ensureCandles, getCandles } from '../../candles.js';
 import { createPriceFeed } from '../../priceFeed.js';
 
@@ -214,4 +214,47 @@ test('GIFT NIFTY candles are built from 1-minute data on the clock grid (09:00, 
   assert.deepEqual(asked, ['minute', '15minute'], 'only GIFT NIFTY is rebuilt from minutes');
   const saved = getCandles(db, { token: 291849, interval: '15minute', from: day, to: day });
   assert.deepEqual(saved.map((c) => c.close), [14, 10, 10]);
+});
+
+test('live API: status lists every strategy, signals newest first, quote builds the forming candle from ticks', async () => {
+  const { db, s, engine, clock } = setup();
+  createStrategy(db, { name: 'Off one', config: CONFIG, status: 'draft' });
+  saveKiteSession(db, { access_token: 'tok', user_id: 'U1' }, Date.now());
+  await engine.tick(clock.now);
+  saveSignal(db, { id: 'a', strategyId: s.id, stage: 'confirmed', side: 'short', price: 1, level: 'entry', ts: clock.now - 2000, payload: { text: 'older' } });
+  saveSignal(db, { id: 'b', strategyId: s.id, stage: 'touch', side: 'short', price: 2, level: 'first-touch', ts: clock.now - 1000, payload: { text: 'newer' } });
+  const t0 = Date.parse('2026-12-03T09:15:00+05:30');
+  engine.onPrice(GIFT_TOKEN, 100, t0 + 1000);
+  engine.onPrice(GIFT_TOKEN, 104, t0 + 2000);
+  engine.onPrice(GIFT_TOKEN, 98, t0 + 3000);
+  engine.onPrice(GIFT_TOKEN, 101, t0 + 15 * 60000); // next candle
+
+  const router = liveRouter(db, { verifyToken: null, engine });
+  const get = (url) => new Promise((resolve) => {
+    const res = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(d) { resolve({ status: this.statusCode, d }); } };
+    router.handle({ method: 'GET', url, headers: { authorization: 'Bearer tok' }, query: Object.fromEntries(new URL(url, 'http://x').searchParams) }, res, () => resolve({ status: 404 }));
+  });
+  const st = await get('/status');
+  assert.equal(st.status, 200);
+  assert.deepEqual(st.d.strategies.map((x) => [x.name, x.status, !!x.live]).sort(), [['Off one', 'draft', false], ['Test live', 'active', true]]);
+  const sig = await get('/signals?from=1');
+  assert.deepEqual(sig.d.signals.map((x) => x.text), ['newer', 'older']);
+  const q = await get(`/quote?token=${GIFT_TOKEN}`);
+  assert.equal(q.d.ltp, 101);
+  assert.deepEqual(q.d.bars.map((b) => [b.open, b.high, b.low, b.close]), [[100, 104, 98, 98], [101, 101, 101, 101]]);
+  assert.equal((await new Promise((resolve) => {
+    const res = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(d) { resolve({ status: this.statusCode, d }); } };
+    router.handle({ method: 'GET', url: '/status', headers: {} }, res, () => resolve({ status: 404 }));
+  })).status, 401);
+});
+
+test('with every strategy off, GIFT NIFTY 15m candles are still kept fresh for the Live chart', async () => {
+  const db = openDb(':memory:');
+  const asked = [];
+  const now = Date.parse('2026-12-03T10:00:20+05:30');
+  saveKiteSession(db, { access_token: 'tok', user_id: 'U1' }, now);
+  const engine = createLiveEngine(db, { fetchHistoricalFor: () => async (token, interval) => { asked.push([token, interval]); return []; }, now: () => now, log: { warn() {} } });
+  await engine.tick(now);
+  assert.deepEqual(asked, [[GIFT_TOKEN, 'minute']]);
+  assert.equal(engine.status(now).strategies.length, 0);
 });

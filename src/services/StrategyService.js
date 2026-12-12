@@ -167,3 +167,12 @@ export const OptionsService = {
     return res.ok ? res.json() : null;
   },
 };
+
+const live = (path) => request('GET', path, undefined, '/api/live');
+
+/** Phase 3: the live engine (strategies switched On), its signals and the live price. */
+export const LiveService = {
+  status: () => live('/status'),
+  signals: (from) => live(`/signals${from ? `?from=${from}` : ''}`),
+  quote: (token) => live(`/quote?token=${encodeURIComponent(token)}`),
+};

@@ -27,7 +27,7 @@ const NAV = [
   { id: 'strategies', label: 'Strategies' },
   { id: 'backtests', label: 'Backtests' },
   { id: 'options', label: 'Options' },
-  { id: 'live', label: 'Live', soon: 'Phase 3' },
+  { id: 'live', label: 'Live' },
   { id: 'performance', label: 'Performance' },
   { id: 'alerts', label: 'Alerts' },
 ];

@@ -5,6 +5,7 @@ import StrategyBuilder from '../v2/StrategyBuilder';
 import BacktestPage from '../v2/BacktestPage';
 import OptionsPage from '../v2/OptionsPage';
 import AlertsPage from '../v2/AlertsPage';
+import LivePage from '../v2/LivePage';
 import StrategyHub from '../StrategyHub';
 import TradingService from '../../services/TradingService';
 import '../../styles/v2.css';
@@ -57,6 +58,8 @@ const Dashboard = ({ onLogout }) => {
     );
   } else if (route.section === 'options') {
     page = <OptionsPage />;
+  } else if (route.section === 'live') {
+    page = <LivePage />;
   } else if (route.section === 'alerts') {
     page = <AlertsPage />;
   } else if (route.section === 'performance') {

@@ -21,7 +21,8 @@
 import { runCrossPullback } from './strategy/rules/crossPullback.js';
 import { liveLineAt, liveMeetingPrice } from './strategy/indicators.js';
 import { sideConfig } from './strategy/config.js';
-import { listStrategies } from './strategies.js';
+import express from 'express';
+import { listStrategies, requireSession } from './strategies.js';
 import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { warmupDays } from './backtests.js';
 import { loadKiteSession } from './kiteSession.js';
@@ -40,6 +41,8 @@ const NOTIFY_WINDOW_MS = 30 * 60000; // older events (catch-up after downtime) a
 const EXTRA_DAYS = 45;           // history before the warmup, so the previous cross (the stop) is known
 const BASELINE_KEY = 'live_baseline';
 export const LIVE_TYPES = ['hma-cross-pullback'];
+export const GIFT_TOKEN = 291849;
+const QUOTE_BAR_MS = 15 * 60000;
 
 const tfMinutes = (tf) => (tf === 'minute' ? 1 : Number(String(tf).replace('minute', '')) || 15);
 const istMinutes = (ms) => Math.floor((((ms + IST_MS) % DAY_MS) + DAY_MS) % DAY_MS / 60000);
@@ -214,6 +217,8 @@ export function listSignals(db, { from = 0, to = Date.now() + DAY_MS, strategyId
  *   fetchHistoricalFor(session) (tests)        overrides kiteFor
  */
 export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null, feed = null, telegram = null, push = null, log = console, now: clock = () => Date.now() } = {}) {
+  // Live quotes for the Live screen's chart: GIFT NIFTY always (while logged in), plus every strategy's instrument.
+  const quotes = new Map();   // token -> { ltp, ts, bars: [{ ts, open, high, low, close }] } (15m candles from ticks, last few)
   const sources = new Map();  // `${token}:${tf}` -> { token, tf, barMs, nextFetchAt, lastTickAt, forming, lastBarTs, ltp }
   const runs = new Map();     // strategy id -> { strategy, state, watch, lastBarTs, formingTs, error, ranAt }
   const firing = new Set();
@@ -249,7 +254,7 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
 
   async function runSource(src, strategies, session, now) {
     const today = todayIST(now);
-    const maxWarm = Math.max(...strategies.map((s) => warmupDays(s.config)));
+    const maxWarm = Math.max(0, ...strategies.map((s) => warmupDays(s.config)));
     const loadFrom = dayAdd(today, -(maxWarm + EXTRA_DAYS));
     await ensureCandles(db, fetcher(session), { token: src.token, interval: src.tf, from: dayAdd(today, -7), to: today, now });
     const candles = closedOnly(getCandles(db, { token: src.token, interval: src.tf, from: loadFrom, to: today }), src.barMs, now);
@@ -311,7 +316,8 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
       const changed = idKey !== lastActiveIds;
       lastActiveIds = idKey;
 
-      const bySource = new Map();
+      // GIFT NIFTY 15m is kept fresh even with every strategy off: the Live screen's chart reads it.
+      const bySource = new Map([[sourceFor({ instrument: { token: GIFT_TOKEN }, timeframe: '15minute' }).key, []]]);
       for (const s of supported) {
         const src = sourceFor(s.config);
         if (!bySource.has(src.key)) bySource.set(src.key, []);
@@ -320,7 +326,7 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
       for (const key of [...sources.keys()]) if (!bySource.has(key)) sources.delete(key);
 
       const session = loadKiteSession(db, now);
-      if (feed) feed.sync(session?.access_token || null, [...new Set([...bySource.keys()].map((k) => sources.get(k).token))], 'live');
+      if (feed) feed.sync(session?.access_token || null, [...new Set([GIFT_TOKEN, ...[...bySource.keys()].map((k) => sources.get(k).token)])], 'live');
       if (!session) {
         for (const s of supported) {
           const prev = runs.get(s.id);
@@ -358,6 +364,13 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
 
   /** A live tick: update the forming candle and send touch alerts. */
   function onPrice(token, ltp, now = clock()) {
+    const q = quotes.get(token) || { ltp: null, ts: null, bars: [] };
+    q.ltp = ltp; q.ts = now;
+    const qTs = Math.floor((now + IST_MS) / QUOTE_BAR_MS) * QUOTE_BAR_MS - IST_MS;
+    const cur = q.bars.at(-1);
+    if (!cur || cur.ts !== qTs) { q.bars.push({ ts: qTs, open: ltp, high: ltp, low: ltp, close: ltp }); if (q.bars.length > 4) q.bars.shift(); }
+    else { cur.high = Math.max(cur.high, ltp); cur.low = Math.min(cur.low, ltp); cur.close = ltp; }
+    quotes.set(token, q);
     for (const src of sources.values()) {
       if (src.token !== token) continue;
       const prevLtp = src.ltp;
@@ -410,8 +423,15 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
     };
   }
 
+  /** Last price and the 15m candles built from ticks (the newest is still forming). */
+  function quote(token) {
+    const q = quotes.get(Number(token));
+    return q ? { token: Number(token), ltp: q.ltp, ts: q.ts, bars: q.bars.map((b) => ({ ...b })) } : { token: Number(token), ltp: null, ts: null, bars: [] };
+  }
+
   return {
     tick,
+    quote,
     onPrice,
     status,
     start() {
@@ -422,4 +442,37 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
     },
     stop() { clearInterval(timer); timer = null; },
   };
+}
+
+// ---------- /api/live ----------
+
+export function liveRouter(db, { verifyToken, engine }) {
+  const r = express.Router();
+  r.use(requireSession(db, verifyToken));
+
+  // Every strategy (to switch on/off from the Live screen) + what the running ones are doing.
+  r.get('/status', (req, res) => {
+    const st = engine.status();
+    const running = new Map(st.strategies.map((s) => [s.id, s]));
+    const strategies = listStrategies(db).map((s) => ({
+      id: s.id, name: s.name, status: s.status, summary: s.summary, type: s.config.type,
+      supported: LIVE_TYPES.includes(s.config.type), live: running.get(s.id) || null,
+    }));
+    res.json({ loggedIn: st.loggedIn, feed: st.feed, sources: st.sources, strategies });
+  });
+
+  r.get('/signals', (req, res) => {
+    const from = Number(req.query.from) || Date.now() - 7 * DAY_MS;
+    const to = Number(req.query.to) || Date.now() + DAY_MS;
+    const limit = Math.min(Number(req.query.limit) || 200, 1000);
+    const strategyId = typeof req.query.strategyId === 'string' ? req.query.strategyId : null;
+    res.json({ signals: listSignals(db, { from, to, limit, strategyId }) });
+  });
+
+  r.get('/quote', (req, res) => {
+    const token = Number(req.query.token) || GIFT_TOKEN;
+    res.json(engine.quote(token));
+  });
+
+  return r;
 }
