@@ -321,6 +321,22 @@ const NOT_SET_UP = /not set up|not turned on/i;
  *   loadInstruments() => Promise<Kite instrument rows>   (only for option targets)
  *   telegram: { send(text, { alertId, silent }) }
  */
+/** Send to Telegram and desktop notifications; fine as long as one of them got it. */
+export async function notifyChannels({ telegram = null, push = null }, telegramText, pushMsg, { alertId = null, silent = false } = {}) {
+  const results = await Promise.allSettled([
+    telegram ? telegram.send(telegramText, { alertId, silent }) : Promise.reject(new Error('Telegram is not set up')),
+    push ? push.send(pushMsg) : Promise.reject(new Error('Desktop notifications are not turned on')),
+  ]);
+  const names = ['Telegram', 'Desktop'];
+  const sent = results.filter((r) => r.status === 'fulfilled').length;
+  const failed = results.map((r, i) => (r.status === 'rejected' ? { name: names[i], message: r.reason?.message || String(r.reason) } : null)).filter(Boolean);
+  // A channel that isn't set up is only an error when nothing was set up at all.
+  const real = failed.filter((f) => !NOT_SET_UP.test(f.message));
+  const error = !sent && !real.length ? 'Nowhere to send it: connect Telegram or turn on desktop notifications'
+    : real.length ? real.map((f) => `${f.name}: ${f.message}`).join(' · ') : null;
+  return { sent, error };
+}
+
 export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, feed = null, log = console } = {}) {
   const nextCheck = new Map(); // alert id -> epoch ms
   let running = false;
@@ -329,21 +345,7 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
   let priceIndex = new Map();
   const lastSeen = new Map(); // `${id}:${updated_at}` -> { prev, savedAt }  (key changes on re-arm / edit)
 
-  /** Send to Telegram and desktop notifications; fine as long as one of them got it. */
-  async function notify(telegramText, pushMsg, { alertId = null, silent = false } = {}) {
-    const results = await Promise.allSettled([
-      telegram ? telegram.send(telegramText, { alertId, silent }) : Promise.reject(new Error('Telegram is not set up')),
-      push ? push.send(pushMsg) : Promise.reject(new Error('Desktop notifications are not turned on')),
-    ]);
-    const names = ['Telegram', 'Desktop'];
-    const sent = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.map((r, i) => (r.status === 'rejected' ? { name: names[i], message: r.reason?.message || String(r.reason) } : null)).filter(Boolean);
-    // A channel that isn't set up is only an error when nothing was set up at all.
-    const real = failed.filter((f) => !NOT_SET_UP.test(f.message));
-    const error = !sent && !real.length ? 'Nowhere to send it: connect Telegram or turn on desktop notifications'
-      : real.length ? real.map((f) => `${f.name}: ${f.message}`).join(' · ') : null;
-    return { sent, error };
-  }
+  const notify = (text, pushMsg, opts) => notifyChannels({ telegram, push }, text, pushMsg, opts);
 
   async function deliver(id, now, reminder) {
     const row = getRow(db, id);
@@ -473,7 +475,7 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
     priceIndex = next;
     const keys = new Set([...next.values()].flat().map((x) => x.key));
     for (const k of lastSeen.keys()) if (!keys.has(k)) lastSeen.delete(k);
-    if (feed) feed.sync(session?.access_token || null, [...next.keys()]);
+    if (feed) feed.sync(session?.access_token || null, [...next.keys()], 'alerts');
     // Say why an alert can't watch yet (only write when it changes).
     const st = feed ? feed.status() : { connected: false, error: 'Live prices are not available on this server' };
     const error = !session ? 'Waiting for Kite login' : st.connected ? null : (st.error || 'Connecting to live prices…');

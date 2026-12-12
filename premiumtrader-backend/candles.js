@@ -58,6 +58,7 @@ export async function ensureCandles(db, fetchHistorical, { token, interval, from
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(instrument_token, interval, ts) DO UPDATE SET open = excluded.open, high = excluded.high,
       low = excluded.low, close = excluded.close, volume = excluded.volume, oi = excluded.oi`);
+  const clearRange = db.prepare('DELETE FROM candles WHERE instrument_token = ? AND interval = ? AND ts BETWEEN ? AND ?');
   const markDay = db.prepare(`INSERT INTO candle_days (instrument_token, interval, day, complete, fetched_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(instrument_token, interval, day) DO UPDATE SET complete = excluded.complete, fetched_at = excluded.fetched_at`);
 
@@ -69,6 +70,12 @@ export async function ensureCandles(db, fetchHistorical, { token, interval, from
     requests += 1;
     db.exec('BEGIN');
     try {
+      // A refetched day replaces what was saved: Kite can return the same day's candles on a
+      // different time grid (e.g. 09:00, 09:15 one time, 09:10, 09:25 another), and mixing the
+      // two would interleave two candle series.
+      if (rows?.length) {
+        clearRange.run(token, interval, Date.parse(`${range.from}T00:00:00+05:30`), Date.parse(`${range.to}T23:59:59.999+05:30`));
+      }
       for (const c of rows || []) {
         const ts = new Date(c.date).getTime();
         if (!Number.isFinite(ts)) continue;
