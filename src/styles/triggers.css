@@ -34,3 +34,4 @@ details.gb-section > summary { cursor: pointer; font-weight: 600; padding: 6px 0
 .gb-tr-recent td:last-child { min-width: 0; }
 .gb-tr-recent td.gb-pos { color: var(--gb-green); }
 .gb-tr-recent td.gb-neg { color: var(--gb-red); }
+.gb-tr-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; }

@@ -33,15 +33,15 @@ export function DesktopCard() {
       <h2 id="dn-h">Desktop notifications</h2>
       <div className="gb-rows">
         <Row
-          label={!supported ? 'Not available' : on ? 'On for this computer' : 'Off for this computer'}
-          hint={!supported ? 'This browser can’t show notifications' : `Pop-ups even when the GoodBuck tab is closed, as long as the browser is open${devices ? ` · ${devices} device${devices > 1 ? 's' : ''} on` : ''}`}
+          label={!supported ? 'Not available' : on ? 'On for this device' : 'Off for this device'}
+          hint={!supported ? 'This browser can’t show notifications' : `Arrive even when GoodBuck is closed (on a computer, while the browser is open)${devices ? ` · ${devices} device${devices > 1 ? 's' : ''} on` : ''}`}
         >
           {supported && on !== null && (
             <div className="gb-al-actions">
               {on && <button type="button" className="gb-pill" disabled={busy} onClick={() => run(AlertService.testPush, 'Test sent. Look for the pop-up.')}>Send test</button>}
               {on
                 ? <button type="button" className="gb-pill" disabled={busy} onClick={() => run(disablePush)}>Turn off</button>
-                : <button type="button" className="gb-btn gb-btn-primary" disabled={busy} onClick={() => run(enablePush, 'Turned on. Alerts will pop up on this computer.')}>Turn on</button>}
+                : <button type="button" className="gb-btn gb-btn-primary" disabled={busy} onClick={() => run(enablePush, 'Turned on. Notifications will arrive on this device.')}>Turn on</button>}
             </div>
           )}
         </Row>

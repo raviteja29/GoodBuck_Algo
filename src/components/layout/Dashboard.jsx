@@ -64,7 +64,7 @@ const Dashboard = ({ onLogout }) => {
   } else if (route.section === 'trades' || route.section === 'performance') {
     page = <TradesPage />;
   } else if (route.section === 'settings') {
-    page = <SettingsPage />;
+    page = <SettingsPage onLogout={onLogout} />;
   } else {
     page = (
       <StrategiesPage

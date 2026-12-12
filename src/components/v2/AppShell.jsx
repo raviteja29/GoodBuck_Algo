@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import StrategyService from '../../services/StrategyService';
 import InstallHint from './InstallHint';
+import '../../styles/mobile.css';
 
 const Icon = {
   strategies: (
@@ -26,12 +27,13 @@ const Icon = {
   ),
 };
 
+// phone: shown in the bottom tab bar on a phone (the rest are for the computer).
 const NAV = [
-  { id: 'triggers', label: 'Triggers' },
+  { id: 'triggers', label: 'Triggers', phone: true },
   { id: 'strategies', label: 'Strategies' },
   { id: 'live', label: 'Live' },
-  { id: 'trades', label: 'Trades' },
-  { id: 'settings', label: 'Settings' },
+  { id: 'trades', label: 'Trades', phone: true },
+  { id: 'settings', label: 'Settings', phone: true },
 ];
 
 // NSE cash/F&O session in IST, weekdays. Holidays aren't known here.
@@ -72,7 +74,7 @@ const AppShell = ({ section, onNavigate, onLogout, children }) => {
           <button
             key={item.id}
             type="button"
-            className="gb-nav-item"
+            className={`gb-nav-item${item.phone ? '' : ' gb-nav-desk'}`}
             aria-current={section === item.id ? 'page' : undefined}
             disabled={!!item.soon}
             onClick={() => onNavigate(item.id)}
