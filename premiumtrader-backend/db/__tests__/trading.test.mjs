@@ -280,3 +280,103 @@ test('preview: strikes, live leg prices and R:R for what a trigger would trade n
   assert.equal(spreadText(v), 'Sell 26050 PE / Buy 25750 PE');
   assert.deepEqual([v.metrics.net, v.metrics.maxProfit, v.metrics.maxLoss, v.metrics.rr, v.metrics.breakeven], [70, 70, 230, 0.3, 25980]);
 });
+
+// ---------- exit rules (PR 2) ----------
+
+function exitSetup({ margin = 100000, exits } = {}) {
+  const db = openDb(':memory:');
+  saveKiteSession(db, { access_token: 'tok', user_id: 'U1' }, NOW);
+  db.prepare("INSERT INTO alerts (id, name, config, state, created_at, updated_at) VALUES ('t1', 'Breakout', '{}', 'off', 0, 0)").run();
+  const sym = Object.fromEntries(instruments.map((i) => [i.instrument_token, i.tradingsymbol]));
+  const tokenOf = Object.fromEntries(instruments.map((i) => [i.tradingsymbol, i.instrument_token]));
+  // Credit bull put at NIFTY 26041: sell 26050 PE @ 100, buy 25750 PE @ 30 → credit 70, qty 65.
+  const live = { [NIFTY_TOKEN]: 26041, [tokenOf.NIFTY2026121526050PE]: 100, [tokenOf.NIFTY2026121525750PE]: 30, 291849: 26100 };
+  const fills = [];
+  const sent = [];
+  const clock = { now: NOW };
+  const trader = createTrader(db, {
+    kiteFor: () => ({ orderBasketMargins: async () => ({ final: { total: margin } }) }),
+    loadInstruments: async () => instruments,
+    quote: (t) => (live[t] != null ? { ltp: live[t], ts: clock.now } : {}),
+    telegram: { send: async (text) => { sent.push(text); } },
+    brokerFor: () => ({ paper: true, async fill(leg, txn) { fills.push(`${txn} ${leg.symbol}`); return { orderId: 'o', price: live[tokenOf[leg.symbol]], qty: leg.qty, txn }; } }),
+    now: () => clock.now, log: { warn() {}, info() {} },
+  });
+  const tick = async (token, price) => { live[token] = price; trader.onPrice(token, price, clock.now); await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0)); };
+  return { db, trader, live, fills, sent, clock, tick, tokenOf, sym, exits, open: () => trader.openTrigger({ id: 't1', name: 'Breakout' }, { kind: 'credit', bias: 'bullish', lots: 1, exits }, NOW) };
+}
+
+test('exits: rules validate (kinds, 1-2 conditions, numbers, instrument) and read as text', async () => {
+  const { validateExits, ruleText } = await import('../../exits.js');
+  const ok = validateExits([{ kind: 'sl', all: [{ type: 'price', token: 256265, label: 'NIFTY 50', op: '<=', value: '25900' }, { type: 'spread', op: '>=', value: 150 }] }, { kind: 'target', all: [{ type: 'pnlPct', op: '>=', value: 5 }] }]);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ruleText(ok.value[0]), 'SL: NIFTY 50 ≤ 25,900 and spread ≥ 150');
+  assert.equal(ruleText(ok.value[1]), 'Target: P&L ≥ 5%');
+  assert.equal(ruleText({ kind: 'sl', all: [{ type: 'pnl', op: '<=', value: -20000 }] }), 'SL: P&L ≤ −₹20,000');
+  const bad = validateExits([{ kind: 'x', all: [] }, { kind: 'sl', all: [{ type: 'price', op: '>', value: 'a' }] }]);
+  assert.deepEqual(bad.errors.map((e) => e.field), ['exits.0.kind', 'exits.0.all', 'exits.1.all.0.op', 'exits.1.all.0.value', 'exits.1.all.0.token']);
+});
+
+test('exits: spread-value SL closes on the tick — sold leg bought back first; Kite margin and % shown', async () => {
+  const x = exitSetup({ exits: [{ kind: 'sl', all: [{ type: 'spread', op: '>=', value: 150 }] }] });
+  const p = await x.open();
+  assert.equal(p.status, 'open');
+  const pos = listPositions(x.db)[0];
+  assert.equal(pos.margin, 100000);
+  assert.match(x.sent.at(-1), /exits set\nSL: spread ≥ 150\nMargin ₹1,00,000/);
+  await x.tick(x.tokenOf.NIFTY2026121526050PE, 170); // 170 − 30 = 140 < 150: holds
+  assert.equal(listPositions(x.db)[0].status, 'open');
+  await x.tick(x.tokenOf.NIFTY2026121525750PE, 25);  // 170 − 25 = 145
+  await x.tick(x.tokenOf.NIFTY2026121526050PE, 180); // 180 − 25 = 155 ≥ 150 → SL
+  const done = listPositions(x.db)[0];
+  assert.equal(done.status, 'closed');
+  assert.equal(done.exitReason, 'SL: spread ≥ 150');
+  assert.deepEqual(x.fills.slice(2), ['BUY NIFTY2026121526050PE', 'SELL NIFTY2026121525750PE']);
+  assert.equal(done.pnl, (100 - 180) * 65 + (25 - 30) * 65); // −5,525
+  assert.match(x.sent.at(-1), /closed \(SL: spread ≥ 150\)/);
+  assert.match(x.sent.at(-1), /₹-5,525<\/b> · -5\.52% on margin/);
+});
+
+test('exits: two conditions must BOTH be met (NIFTY level AND spread value)', async () => {
+  const x = exitSetup({ exits: [{ kind: 'sl', all: [{ type: 'price', token: NIFTY_TOKEN, label: 'NIFTY 50', op: '<=', value: 25950 }, { type: 'spread', op: '>=', value: 120 }] }] });
+  await x.open();
+  await x.tick(NIFTY_TOKEN, 25940);                   // NIFTY met, spread 70: holds
+  await x.tick(x.tokenOf.NIFTY2026121526050PE, 140);  // spread 110: holds
+  await x.tick(NIFTY_TOKEN, 25960);                   // spread would be met next, NIFTY no longer
+  await x.tick(x.tokenOf.NIFTY2026121526050PE, 160);  // spread 130 but NIFTY 25,960: holds
+  assert.equal(listPositions(x.db)[0].status, 'open');
+  await x.tick(NIFTY_TOKEN, 25945);                   // both → exit
+  assert.equal(listPositions(x.db)[0].status, 'closed');
+  assert.equal(listPositions(x.db)[0].exitReason, 'SL: NIFTY 50 ≤ 25,950 and spread ≥ 120');
+});
+
+test('exits: target on P&L % of margin, SL on P&L ₹ and on GIFT NIFTY; nothing outside NSE hours', async () => {
+  // Target +5% of ₹10,000 margin = +₹500: spread from 70 to 62 → +8 × 65 = ₹520.
+  const t = exitSetup({ margin: 10000, exits: [{ kind: 'sl', all: [{ type: 'pnl', op: '<=', value: -3000 }] }, { kind: 'target', all: [{ type: 'pnlPct', op: '>=', value: 5 }] }] });
+  await t.open();
+  await t.tick(t.tokenOf.NIFTY2026121526050PE, 93); // spread 63 → +455 (4.55%)
+  assert.equal(listPositions(t.db)[0].status, 'open');
+  await t.tick(t.tokenOf.NIFTY2026121526050PE, 92); // spread 62 → +520 (5.2%)
+  assert.equal(listPositions(t.db)[0].exitReason, 'Target: P&L ≥ 5%');
+
+  const g = exitSetup({ exits: [{ kind: 'sl', all: [{ type: 'price', token: 291849, label: 'GIFT NIFTY', op: '<=', value: 26000 }] }] });
+  await g.open();
+  g.clock.now = Date.parse('2026-12-10T16:00:00+05:30'); // after the close: GIFT ticks, no exit
+  await g.tick(291849, 25990);
+  assert.equal(listPositions(g.db)[0].status, 'open');
+  g.clock.now = Date.parse('2026-12-11T09:15:05+05:30');
+  await g.tick(291849, 25980);
+  assert.equal(listPositions(g.db)[0].exitReason, 'SL: GIFT NIFTY ≤ 26,000');
+});
+
+test('exits: set on an open spread through the API; a closed spread refuses', async () => {
+  const x = exitSetup();
+  await x.open();
+  const [p] = listPositions(x.db);
+  const r = x.trader.setExits(p.id, [{ kind: 'target', all: [{ type: 'pnl', op: '>=', value: 1000 }] }]);
+  assert.equal(r.exits.length, 1);
+  assert.throws(() => x.trader.setExits(p.id, [{ kind: 'sl', all: [] }]), /One or two conditions/);
+  await x.tick(x.tokenOf.NIFTY2026121526050PE, 80); // spread 50 → +1,300
+  assert.equal(listPositions(x.db)[0].status, 'closed');
+  assert.throws(() => x.trader.setExits(p.id, []), /closed/);
+});
