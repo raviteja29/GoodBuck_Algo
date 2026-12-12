@@ -1,0 +1,6 @@
+# HTTPS in front of the app (certificates are automatic).
+# Replace the hostname with your own domain later if you get one.
+139-59-20-244.sslip.io {
+	encode gzip
+	reverse_proxy 127.0.0.1:5000
+}
