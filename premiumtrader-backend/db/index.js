@@ -253,6 +253,15 @@ const MIGRATIONS = [
   );
   CREATE INDEX trade_positions_status ON trade_positions(status, updated_at DESC);
   `,
+  // 12: trigger trades. A price alert (trigger) can open a credit or debit spread;
+  // its positions carry trigger_id instead of strategy_id. exits/margin: exit rules and Kite margin.
+  `
+  ALTER TABLE trade_positions ADD COLUMN trigger_id TEXT;
+  ALTER TABLE trade_positions ADD COLUMN kind TEXT NOT NULL DEFAULT 'credit';
+  ALTER TABLE trade_positions ADD COLUMN exits TEXT;
+  ALTER TABLE trade_positions ADD COLUMN margin REAL;
+  CREATE UNIQUE INDEX trade_positions_trigger ON trade_positions(trigger_id, signal_ts) WHERE trigger_id IS NOT NULL;
+  `,
 ];
 
 export function openDb(file = process.env.DB_PATH || DEFAULT_DB_PATH) {

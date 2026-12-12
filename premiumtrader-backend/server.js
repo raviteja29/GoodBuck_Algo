@@ -186,7 +186,7 @@ const priceFeed = createPriceFeed({
   WebSocketImpl: WebSocket, apiKey: process.env.KITE_API_KEY,
   onPrice: (t, p, n) => { alertEngine?.onPrice(t, p, n); liveEngine?.onPrice(t, p, n); },
 });
-alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push, feed: priceFeed });
+alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push, feed: priceFeed, onTrade: (row, action, ts) => trader?.openTrigger(row, action, ts) });
 // Phase 3: strategies switched On run live (same Cross Pullback code as the backtest).
 // Phase 3 (D): trade the live signals as NIFTY 300W spreads (paper until switched to live).
 // Kite takes orders only from a registered static IP (since 1 Apr 2026): KITE_ORDER_PROXY
