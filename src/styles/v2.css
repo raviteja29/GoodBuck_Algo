@@ -442,3 +442,8 @@
 .gb-nd-more { align-self: center; margin-bottom: 8px; }
 .gb-table tr.gb-nd-base td { color: var(--gb-text-2); background: var(--gb-fill, rgba(127, 127, 127, 0.06)); }
 @media (max-width: 600px) { .gb-nd-block > :not(.gb-table-wrap) { padding: 0 14px; } .gb-nd-dir { font-size: 20px; } }
+
+/* Install / notifications hint (iPhone) */
+.gb-install { margin-bottom: 16px; gap: 8px; max-width: 640px; }
+.gb-install > button { align-self: flex-start; }
+.gb-install svg { vertical-align: -2px; }

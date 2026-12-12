@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import StrategyService from '../../services/StrategyService';
+import InstallHint from './InstallHint';
 
 const Icon = {
   strategies: (
@@ -90,7 +91,7 @@ const AppShell = ({ section, onNavigate, onLogout, children }) => {
           <button type="button" className="gb-link-btn gb-nav-logout" onClick={onLogout}>Log out</button>
         </div>
       </nav>
-      <main className="gb-main">{children}</main>
+      <main className="gb-main"><InstallHint />{children}</main>
     </div>
   );
 };
