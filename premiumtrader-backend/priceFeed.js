@@ -1,4 +1,4 @@
-// Live last traded prices (LTP) from Kite's WebSocket, for price alerts.
+// Live last traded prices (LTP) from Kite's WebSocket, for price alerts and the live strategy engine.
 //
 // Our own small client instead of kiteconnect's KiteTicker: KiteTicker keeps one
 // shared socket and handler list for the whole process, and the app already uses
@@ -109,16 +109,23 @@ export function createPriceFeed({ WebSocketImpl, apiKey, onPrice, log = console,
     s.on('close', () => { if (ws === s) scheduleRetry(); });
   }
 
+  // Several users share the one socket (price alerts, the live strategy engine):
+  // each says which tokens it needs; the socket follows the union.
+  const owners = new Map(); // owner -> Set of tokens
+
   return {
-    /** Make the socket match: connected with this login, subscribed to exactly these tokens. */
-    sync(token, tokens) {
-      want = new Set(tokens.map(Number));
-      if (!token || !want.size) { accessToken = token || null; close(); return; }
-      if (token !== accessToken) { accessToken = token; backoff = 1000; connect(); return; }
+    /** Make the socket match: connected with this login, subscribed to every owner's tokens. */
+    sync(token, tokens, owner = 'default') {
+      owners.set(owner, new Set(tokens.map(Number)));
+      want = new Set([...owners.values()].flatMap((t) => [...t]));
+      // One Kite login for the whole server: every owner reads the same saved session.
+      const tok = token || null;
+      if (!tok || !want.size) { accessToken = tok; close(); return; }
+      if (tok !== accessToken) { accessToken = tok; backoff = 1000; connect(); return; }
       if (!ws && !retryTimer) connect();
       else resubscribe();
     },
     status: () => ({ connected: open, subscribed: sent.size, error: open ? null : lastError }),
-    stop: () => { want = new Set(); accessToken = null; close(); },
+    stop: () => { owners.clear(); want = new Set(); accessToken = null; close(); },
   };
 }

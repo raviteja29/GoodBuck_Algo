@@ -215,6 +215,12 @@ const MIGRATIONS = [
     created_at  INTEGER NOT NULL
   );
   `,
+
+  // 10 — GIFT NIFTY days from 30 Nov 2026 were saved twice on two time grids (:00 and :10).
+  //      Mark them for refetch; a refetched day now replaces its candles (candles.js).
+  `
+  UPDATE candle_days SET complete = 0 WHERE instrument_token = 291849 AND day >= '2026-11-30';
+  `,
 ];
 
 export function openDb(file = process.env.DB_PATH || DEFAULT_DB_PATH) {

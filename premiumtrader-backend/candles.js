@@ -37,6 +37,36 @@ export function toRanges(days, maxLen) {
   return ranges;
 }
 
+// Instruments whose candles are built from 1-minute data on the clock grid
+// (09:00, 09:15, 09:30 for 15m), like TradingView. Kite starts GIFT NIFTY's
+// candles at the session open, which moved to 05:10 on 30 Nov 2026 and shifted
+// every 15m candle to 09:10, 09:25...; the strategy is defined on the clock grid.
+export const CLOCK_GRID_TOKENS = new Set([291849]);
+const MINUTES = { '3minute': 3, '5minute': 5, '10minute': 10, '15minute': 15, '30minute': 30, '60minute': 60 };
+
+/** 1-minute candles → `minutes` candles on the IST clock grid. Volume adds up; OI is the last one. */
+export function aggregateToGrid(rows, minutes) {
+  const ms = minutes * 60000;
+  const out = new Map();
+  const sorted = (rows || [])
+    .map((c) => ({ ...c, ts: new Date(c.date).getTime() }))
+    .filter((c) => Number.isFinite(c.ts))
+    .sort((a, b) => a.ts - b.ts);
+  for (const c of sorted) {
+    const bucket = Math.floor((c.ts + IST_OFFSET_MS) / ms) * ms - IST_OFFSET_MS;
+    const b = out.get(bucket);
+    if (!b) out.set(bucket, { date: new Date(bucket), open: +c.open, high: +c.high, low: +c.low, close: +c.close, volume: c.volume == null ? null : +c.volume, oi: c.oi == null ? null : +c.oi });
+    else {
+      b.high = Math.max(b.high, +c.high);
+      b.low = Math.min(b.low, +c.low);
+      b.close = +c.close;
+      if (c.volume != null) b.volume = (b.volume ?? 0) + +c.volume;
+      if (c.oi != null) b.oi = +c.oi;
+    }
+  }
+  return [...out.values()];
+}
+
 /**
  * Make sure every day in [from, to] is cached, fetching only what's missing.
  * @param {object} db
@@ -53,11 +83,16 @@ export async function ensureCandles(db, fetchHistorical, { token, interval, from
   const missing = wanted.filter((d) => !have.has(d));
   if (!missing.length) return { fetchedDays: 0, requests: 0 };
 
-  const ranges = toRanges(missing, MAX_DAYS_PER_REQUEST[interval] || 60);
+  const fromMinutes = CLOCK_GRID_TOKENS.has(Number(token)) && MINUTES[interval];
+  const ranges = toRanges(missing, MAX_DAYS_PER_REQUEST[fromMinutes ? 'minute' : interval] || 60);
+  const fetchRange = async (f, t) => (fromMinutes
+    ? aggregateToGrid(await fetchHistorical(token, 'minute', f, t), fromMinutes)
+    : fetchHistorical(token, interval, f, t));
   const insertCandle = db.prepare(`INSERT INTO candles (instrument_token, interval, ts, open, high, low, close, volume, oi)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(instrument_token, interval, ts) DO UPDATE SET open = excluded.open, high = excluded.high,
       low = excluded.low, close = excluded.close, volume = excluded.volume, oi = excluded.oi`);
+  const clearRange = db.prepare('DELETE FROM candles WHERE instrument_token = ? AND interval = ? AND ts BETWEEN ? AND ?');
   const markDay = db.prepare(`INSERT INTO candle_days (instrument_token, interval, day, complete, fetched_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(instrument_token, interval, day) DO UPDATE SET complete = excluded.complete, fetched_at = excluded.fetched_at`);
 
@@ -65,10 +100,16 @@ export async function ensureCandles(db, fetchHistorical, { token, interval, from
   for (const [i, range] of ranges.entries()) {
     if (i > 0) await sleep(REQUEST_GAP_MS);
     onProgress?.({ step: i + 1, of: ranges.length, from: range.from, to: range.to });
-    const rows = await fetchHistorical(token, interval, `${range.from} 00:00:00`, `${range.to} 23:59:59`);
+    const rows = await fetchRange(`${range.from} 00:00:00`, `${range.to} 23:59:59`);
     requests += 1;
     db.exec('BEGIN');
     try {
+      // A refetched day replaces what was saved: Kite can return the same day's candles on a
+      // different time grid (e.g. 09:00, 09:15 one time, 09:10, 09:25 another), and mixing the
+      // two would interleave two candle series.
+      if (rows?.length) {
+        clearRange.run(token, interval, Date.parse(`${range.from}T00:00:00+05:30`), Date.parse(`${range.to}T23:59:59.999+05:30`));
+      }
       for (const c of rows || []) {
         const ts = new Date(c.date).getTime();
         if (!Number.isFinite(ts)) continue;

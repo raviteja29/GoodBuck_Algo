@@ -116,7 +116,8 @@ test('daily history: GIFT NIFTY and NIFTY 50 15m, 3 years, once a day each; one 
   const r1 = await ensureIndexHistory(db, fetchOk, { now });
   assert.deepEqual(r1.map((r) => r.name), ['GIFT NIFTY', 'NIFTY 50']);
   assert.deepEqual([...new Set(calls.map((c) => c.token))], [291849, 256265]);
-  assert.ok(calls.every((c) => c.interval === '15minute'));
+  // GIFT NIFTY's 15m candles are built from 1-minute data (clock grid); NIFTY 50 uses Kite's 15m.
+  assert.ok(calls.every((c) => c.interval === (c.token === 291849 ? 'minute' : '15minute')));
   assert.equal(calls[0].f.slice(0, 10), '2023-12-09'); // 3 × 365 days back
   // Same day again: nothing fetched.
   calls.length = 0;
