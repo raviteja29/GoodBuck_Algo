@@ -324,7 +324,7 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
 
   const notify = (html, text, { title, action = null, buttons = null, tag = 'trade' } = {}) => notifyChannels(
     { telegram: telegram && { send: (t, o) => telegram.send(t, { ...o, buttons }) }, push },
-    html, { title, body: text, tag, url: '/#live', action },
+    html, { title, body: text, tag, url: '/#triggers', action },
   ).then((r) => { if (r.error) log.warn?.(`[TRADE] ${r.error}`); return r; });
 
   const sourceName = (pos) => (pos.triggerId
@@ -676,7 +676,7 @@ export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
       const marks = Object.fromEntries((p.legs || []).map((l) => [l.token, quote(l.token)?.ltp]));
       for (const t of exitTokens(p.exits)) marks[t] = quote(t)?.ltp;
       const live = ['open', 'partial', 'closing'].includes(p.status);
-      return { ...p, livePnl: live ? spreadPnl(p.legs.filter((l) => l.entry), marks) : null, now: live ? positionNow(p, marks) : null, exitsText: (p.exits || []).map(ruleText) };
+      return { ...p, livePnl: live ? spreadPnl(p.legs.filter((l) => l.entry), marks) : null, now: live ? positionNow(p, marks) : null, marks: live ? marks : null, exitsText: (p.exits || []).map(ruleText) };
     });
     const strategies = listStrategies(db).map((s) => ({ id: s.id, name: s.name, status: s.status, ...strategyPrefs(db, s.id) }));
     res.json({

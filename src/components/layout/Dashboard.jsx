@@ -4,17 +4,19 @@ import StrategiesPage from '../v2/StrategiesPage';
 import StrategyBuilder from '../v2/StrategyBuilder';
 import BacktestPage from '../v2/BacktestPage';
 import OptionsPage from '../v2/OptionsPage';
-import AlertsPage from '../v2/AlertsPage';
+import TriggersPage from '../v2/TriggersPage';
 import LivePage from '../v2/LivePage';
 import StrategyHub from '../StrategyHub';
 import TradingService from '../../services/TradingService';
 import '../../styles/v2.css';
 
 // The section lives in the URL hash so refresh and the browser back button work:
-// #strategies, #strategies/new, #strategies/<id>, #backtests, #backtests/<strategyId>, #options, #performance
+// #triggers (home), #strategies, #strategies/new, #strategies/<id>, #backtests, #backtests/<strategyId>, #options, #live, #performance
+// (#alerts is the old name of #triggers.)
 const parseHash = () => {
-  const [section = 'strategies', id = null, action = null] = window.location.hash.replace(/^#\/?/, '').split('/');
-  return { section: section || 'strategies', id, action };
+  const [raw = '', id = null, action = null] = window.location.hash.replace(/^#\/?/, '').split('/');
+  const section = raw === 'alerts' ? 'triggers' : raw || 'triggers';
+  return { section, id, action };
 };
 
 const Dashboard = ({ onLogout }) => {
@@ -60,8 +62,8 @@ const Dashboard = ({ onLogout }) => {
     page = <OptionsPage />;
   } else if (route.section === 'live') {
     page = <LivePage />;
-  } else if (route.section === 'alerts') {
-    page = <AlertsPage />;
+  } else if (route.section === 'triggers') {
+    page = <TriggersPage />;
   } else if (route.section === 'performance') {
     page = (
       <div className="gb-legacy">
@@ -79,7 +81,7 @@ const Dashboard = ({ onLogout }) => {
     );
   }
 
-  const section = ['backtests', 'options', 'performance', 'alerts'].includes(route.section) ? route.section : 'strategies';
+  const section = ['triggers', 'backtests', 'options', 'live', 'performance'].includes(route.section) ? route.section : 'strategies';
 
   return (
     <AppShell section={section} onNavigate={(s) => go(s)} onLogout={onLogout}>
