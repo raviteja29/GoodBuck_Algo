@@ -363,7 +363,7 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
       const prevLtp = src.ltp;
       src.ltp = ltp;
       src.lastTickAt = now;
-      const barTs = Math.floor(now / src.barMs) * src.barMs;
+      const barTs = Math.floor((now + IST_MS) / src.barMs) * src.barMs - IST_MS; // IST clock grid, like the saved candles
       if (!src.forming || src.forming.ts !== barTs) src.forming = { ts: barTs, open: ltp, high: ltp, low: ltp, close: ltp };
       else { src.forming.high = Math.max(src.forming.high, ltp); src.forming.low = Math.min(src.forming.low, ltp); src.forming.close = ltp; }
       if (prevLtp == null) continue; // first tick: just a baseline

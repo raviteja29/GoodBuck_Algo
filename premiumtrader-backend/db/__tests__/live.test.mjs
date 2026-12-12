@@ -192,3 +192,26 @@ test('price feed: alerts and the live engine share one socket and its subscripti
   assert.deepEqual(unsubs, [111]);
   feed.stop();
 });
+
+test('GIFT NIFTY candles are built from 1-minute data on the clock grid (09:00, 09:15), not Kite\'s 09:10, 09:25', async () => {
+  const { aggregateToGrid } = await import('../../candles.js');
+  const day = '2026-12-03';
+  const min = (hhmm, o, h, l, c) => ({ date: new Date(`${day}T${hhmm}:00+05:30`), open: o, high: h, low: l, close: c, volume: 1 });
+  const rows = [min('09:10', 10, 12, 9, 11), min('09:14', 11, 15, 11, 14), min('09:15', 14, 14, 8, 9), min('09:29', 9, 10, 9, 10), min('09:30', 10, 10, 10, 10)];
+  const bars = aggregateToGrid(rows, 15);
+  assert.deepEqual(bars.map((b) => [new Date(b.date.getTime() + 330 * 60000).toISOString().slice(11, 16), b.open, b.high, b.low, b.close, b.volume]), [
+    ['09:00', 10, 15, 9, 14, 2],
+    ['09:15', 14, 14, 8, 10, 2],
+    ['09:30', 10, 10, 10, 10, 1],
+  ]);
+
+  const db = openDb(':memory:');
+  const asked = [];
+  const fetch = async (token, interval) => { asked.push(interval); return rows; };
+  const now = Date.parse(`${day}T09:31:00+05:30`);
+  await ensureCandles(db, fetch, { token: 291849, interval: '15minute', from: day, to: day, now });
+  await ensureCandles(db, fetch, { token: 256265, interval: '15minute', from: day, to: day, now });
+  assert.deepEqual(asked, ['minute', '15minute'], 'only GIFT NIFTY is rebuilt from minutes');
+  const saved = getCandles(db, { token: 291849, interval: '15minute', from: day, to: day });
+  assert.deepEqual(saved.map((c) => c.close), [14, 10, 10]);
+});
