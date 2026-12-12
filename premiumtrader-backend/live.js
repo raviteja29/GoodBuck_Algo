@@ -254,7 +254,7 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
 
   async function runSource(src, strategies, session, now) {
     const today = todayIST(now);
-    const maxWarm = Math.max(...strategies.map((s) => warmupDays(s.config)));
+    const maxWarm = Math.max(0, ...strategies.map((s) => warmupDays(s.config)));
     const loadFrom = dayAdd(today, -(maxWarm + EXTRA_DAYS));
     await ensureCandles(db, fetcher(session), { token: src.token, interval: src.tf, from: dayAdd(today, -7), to: today, now });
     const candles = closedOnly(getCandles(db, { token: src.token, interval: src.tf, from: loadFrom, to: today }), src.barMs, now);
@@ -316,7 +316,8 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
       const changed = idKey !== lastActiveIds;
       lastActiveIds = idKey;
 
-      const bySource = new Map();
+      // GIFT NIFTY 15m is kept fresh even with every strategy off: the Live screen's chart reads it.
+      const bySource = new Map([[sourceFor({ instrument: { token: GIFT_TOKEN }, timeframe: '15minute' }).key, []]]);
       for (const s of supported) {
         const src = sourceFor(s.config);
         if (!bySource.has(src.key)) bySource.set(src.key, []);

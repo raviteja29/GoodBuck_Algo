@@ -247,3 +247,14 @@ test('live API: status lists every strategy, signals newest first, quote builds 
     router.handle({ method: 'GET', url: '/status', headers: {} }, res, () => resolve({ status: 404 }));
   })).status, 401);
 });
+
+test('with every strategy off, GIFT NIFTY 15m candles are still kept fresh for the Live chart', async () => {
+  const db = openDb(':memory:');
+  const asked = [];
+  const now = Date.parse('2026-12-03T10:00:20+05:30');
+  saveKiteSession(db, { access_token: 'tok', user_id: 'U1' }, now);
+  const engine = createLiveEngine(db, { fetchHistoricalFor: () => async (token, interval) => { asked.push([token, interval]); return []; }, now: () => now, log: { warn() {} } });
+  await engine.tick(now);
+  assert.deepEqual(asked, [[GIFT_TOKEN, 'minute']]);
+  assert.equal(engine.status(now).strategies.length, 0);
+});
