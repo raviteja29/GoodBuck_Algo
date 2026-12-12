@@ -14,7 +14,8 @@ self.addEventListener('push', (event) => {
     tag: d.tag || 'goodbuck',
     renotify: true,             // a reminder pops up again instead of replacing silently
     requireInteraction: isAlert || !!act, // stays on screen until you act on it
-    icon: '/vite.svg',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
     data: { url: d.url || '/#triggers', alertId: d.alertId, sig: d.sig, act },
     actions: act ? [{ action: 'act', title: act.label }, { action: 'open', title: 'Open' }]
       : isAlert ? [{ action: 'off', title: 'Turn off' }, { action: 'open', title: 'Open' }] : [],
