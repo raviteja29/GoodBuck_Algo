@@ -14,6 +14,14 @@
 //
 // An option target ({ underlying, strike, type }) always watches the nearest
 // expiry and rolls to the next one after the expiry day's close.
+//
+// Triggers: config.action says what happens when it fires.
+//   { type: 'notify' }                                  ring (above)
+//   { type: 'spread', kind, bias, lots }                open a 300-wide NIFTY credit/debit spread
+//                                                       automatically (trading.js), once; the alert
+//                                                       then turns off. Only fires in NSE hours
+//                                                       (09:15-15:30 IST, Mon-Fri): a move outside
+//                                                       hours counts at the first tick after the open.
 
 import express from 'express';
 import crypto from 'node:crypto';
@@ -33,6 +41,21 @@ export const GIFT_NIFTY = { kind: 'instrument', token: 291849, symbol: 'GIFTNIFT
 const LINE = { hma: 'HMA', sma: 'SMA' };
 const OP_WORDS = { '>': 'crosses above', '<': 'crosses below', '=': 'touches' };
 export const WATCHES = ['price', 'line', 'cross'];
+export const ACTIONS = ['notify', 'spread'];
+const SPREAD_KINDS = ['credit', 'debit'];
+const BIAS_LIST = ['bullish', 'bearish'];
+/** NSE F&O hours (orders can be placed): Mon-Fri 09:15-15:30 IST. */
+export function nseOpen(now) {
+  const d = new Date(now + 330 * 60000);
+  const m = d.getUTCHours() * 60 + d.getUTCMinutes();
+  return d.getUTCDay() >= 1 && d.getUTCDay() <= 5 && m >= 9 * 60 + 15 && m < 15 * 60 + 30;
+}
+const isSpread = (c) => c?.action?.type === 'spread';
+export function actionText(c) {
+  const a = c?.action;
+  if (a?.type !== 'spread') return 'Notify';
+  return `${a.bias === 'bullish' ? 'Bullish' : 'Bearish'} ${a.kind} spread · 300W · ${a.lots} lot${a.lots > 1 ? 's' : ''}`;
+}
 export const watchOf = (c) => c.watch || 'cross';
 const PRICE_TF = 'minute';
 const IST_OFFSET_MS = 330 * 60000;
@@ -112,7 +135,18 @@ export function validateAlert(input = {}) {
   const repeatMin = input.repeatMin === undefined || input.repeatMin === '' ? 5 : Number(input.repeatMin);
   if (!Number.isInteger(repeatMin) || repeatMin < 1 || repeatMin > 120) err('repeatMin', 'Repeat every 1 to 120 minutes');
 
-  const config = { target, watch, timeframe, ...(left ? { left } : {}), op, ...(right ? { right } : {}), ...(value != null ? { value } : {}), repeatMin };
+  const a = input.action || { type: 'notify' };
+  let action = { type: 'notify' };
+  if (!ACTIONS.includes(a.type)) err('action.type', 'Pick notify or spread trade');
+  else if (a.type === 'spread') {
+    const lots = Number(a.lots ?? 1);
+    if (!SPREAD_KINDS.includes(a.kind)) err('action.kind', 'Pick credit or debit');
+    if (!BIAS_LIST.includes(a.bias)) err('action.bias', 'Pick bullish or bearish');
+    if (!Number.isInteger(lots) || lots < 1 || lots > 100) err('action.lots', 'Lots must be a whole number from 1 to 100');
+    action = { type: 'spread', kind: a.kind, bias: a.bias, lots };
+  }
+
+  const config = { target, watch, timeframe, ...(left ? { left } : {}), op, ...(right ? { right } : {}), ...(value != null ? { value } : {}), repeatMin, action };
   const name = String(input.name || '').trim().slice(0, 80)
     || (target && !errors.length ? `${targetText(target)}${timeframeText(config)}: ${ruleText(config)}` : '');
   return { errors, value: { name, config } };
@@ -239,6 +273,7 @@ export function toPublic(row, now = Date.now()) {
   return {
     id: row.id, name: row.name, config, state: row.state, contract,
     watch: watchOf(config), target: targetText(config.target, contract), rule: ruleText(config),
+    action: config.action || { type: 'notify' }, actionText: actionText(config),
     timeframeLabel: watchOf(config) === 'price' ? null : tfLabel(config.timeframe),
     lastCandleTs: row.last_candle_ts, snapshot: P(row.snapshot), fired: P(row.fired),
     firedText: row.fired ? firedText(config, P(row.fired)) : null,
@@ -337,7 +372,7 @@ export async function notifyChannels({ telegram = null, push = null }, telegramT
   return { sent, error };
 }
 
-export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, feed = null, log = console } = {}) {
+export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, feed = null, log = console, onTrade = null } = {}) {
   const nextCheck = new Map(); // alert id -> epoch ms
   let running = false;
   let timer = null;
@@ -346,6 +381,14 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
   const lastSeen = new Map(); // `${id}:${updated_at}` -> { prev, savedAt }  (key changes on re-arm / edit)
 
   const notify = (text, pushMsg, opts) => notifyChannels({ telegram, push }, text, pushMsg, opts);
+
+  /** A trigger with a spread action fired: hand it to the trader once and turn it off (no ringing). */
+  function trade(row, cfg, fired, now) {
+    patch(db, row.id, { state: 'off', fired: J(fired), fired_at: now, sent_count: 0, last_sent_at: null, error: null, updated_at: now });
+    logEvent(db, row.id, 'fired', `${row.name}: ${firedText(cfg, fired)} at ${timeSecIST(fired.ts)} → ${actionText(cfg)}`, now);
+    if (!onTrade) { log.warn?.(`[ALERTS] ${row.name}: no trader to place the spread`); return; }
+    Promise.resolve(onTrade(row, cfg.action, fired.ts)).catch((e) => log.error?.(`[ALERTS] trade ${row.id}: ${e.message}`));
+  }
 
   async function deliver(id, now, reminder) {
     const row = getRow(db, id);
@@ -422,6 +465,12 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
     // First look after arming: remember where we are, fire only on later crosses.
     const hits = row.last_candle_ts == null ? [] : findCrosses(done, L, R, cfg.op, row.last_candle_ts);
     patch(db, id, { last_candle_ts: lastTs, snapshot: J(snapshot), error: null, checked_at: now });
+    if (hits.length && isSpread(cfg)) {
+      // Candle triggers trade only in NSE hours; a cross outside hours waits (judged again later).
+      if (!nseOpen(now)) { patch(db, id, { last_candle_ts: row.last_candle_ts }); nextCheck.set(id, now + RETRY_MS); return getRow(db, id); }
+      trade(getRow(db, id), cfg, { ...hits[0], ts: hits[0].ts }, now);
+      return getRow(db, id);
+    }
     if (hits.length) {
       const hit = hits[0]; // the first candle that met it
       patch(db, id, { state: 'ringing', fired: J(hit), fired_at: now, sent_count: 0, last_sent_at: null, updated_at: now });
@@ -469,7 +518,7 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
         } catch { continue; }
       }
       const list = next.get(token) || [];
-      list.push({ id: row.id, op: cfg.op, value: cfg.value, key: `${row.id}:${row.updated_at}` });
+      list.push({ id: row.id, op: cfg.op, value: cfg.value, key: `${row.id}:${row.updated_at}`, spread: isSpread(cfg) });
       next.set(token, list);
     }
     priceIndex = next;
@@ -486,8 +535,12 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
   function onPrice(token, ltp, now = Date.now()) {
     const list = priceIndex.get(Number(token));
     if (!list) return;
+    const open = nseOpen(now);
     for (const a of list) {
       const seen = lastSeen.get(a.key);
+      // Spread triggers sleep outside NSE hours, keeping the last in-hours price, so a move
+      // through the level while closed counts at the first tick after the open.
+      if (a.spread && !open && seen) continue;
       if (!seen) { lastSeen.set(a.key, { prev: ltp, savedAt: now }); patch(db, a.id, { snapshot: J({ ts: now, close: ltp }), error: null, checked_at: now }); continue; }
       const prev = seen.prev;
       seen.prev = ltp;
@@ -502,6 +555,11 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
       if (!row || row.state !== 'armed') continue; // turned off from Telegram since the last sync
       const cfg = P(row.config);
       const fired = { ts: now, close: ltp, prev, value: a.value, direction: up ? 'above' : down ? 'below' : 'touch' };
+      if (isSpread(cfg)) {
+        priceIndex.set(Number(token), priceIndex.get(Number(token)).filter((x) => x.id !== a.id));
+        trade(row, cfg, fired, now);
+        continue;
+      }
       patch(db, a.id, { state: 'ringing', fired: J(fired), fired_at: now, snapshot: J({ ts: now, close: ltp }), sent_count: 0, last_sent_at: null, error: null, updated_at: now });
       logEvent(db, a.id, 'fired', `${row.name}: ${firedText(cfg, fired)} at ${timeSecIST(now)} (LTP ${num(ltp)})`, now);
       priceIndex.set(Number(token), priceIndex.get(Number(token)).filter((x) => x.id !== a.id));

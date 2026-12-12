@@ -5,7 +5,7 @@ import { saveKiteSession } from '../../kiteSession.js';
 import { createStrategy } from '../../strategies.js';
 import { DEFAULT_CROSS_CONFIG } from '../../strategy/config.js';
 import {
-  planSpread, createTrader, saveStrategyPrefs, saveTradingSettings, listPositions, kiteBroker, tradingRouter, spreadPnl, NIFTY_TOKEN,
+  planSpread, createTrader, saveStrategyPrefs, saveTradingSettings, listPositions, kiteBroker, tradingRouter, spreadPnl, spreadMetrics, spreadText, NIFTY_TOKEN,
 } from '../../trading.js';
 import { actionSignature } from '../../push.js';
 
@@ -221,4 +221,62 @@ test('notification button needs the right signature', async () => {
   assert.equal((await call({ op, sig: 'bad' })).status, 403);
   const ok = await call({ op, sig: actionSignature(db, op) });
   assert.equal(ok.d.message, 'Skipped');
+});
+
+// ---------- triggers (alert trigger orders) ----------
+
+test('plan: the 4 spreads at 300W from NIFTY ATM (sold strike = shortStrike), buy leg listed first', () => {
+  const p = (side, kind) => planSpread({ side, kind, niftyLtp: 26041, instruments, now: NOW });
+  const view = (x) => [x.kind, x.optionType, x.legs.map((l) => `${l.role} ${l.strike}`).join(', ')];
+  assert.deepEqual(view(p('long', 'credit')), ['credit', 'PE', 'buy 25750, sell 26050']);  // bull put
+  assert.deepEqual(view(p('short', 'credit')), ['credit', 'CE', 'buy 26350, sell 26050']); // bear call
+  assert.deepEqual(view(p('long', 'debit')), ['debit', 'CE', 'buy 26050, sell 26350']);    // bull call
+  assert.deepEqual(view(p('short', 'debit')), ['debit', 'PE', 'buy 26050, sell 25750']);   // bear put
+});
+
+test('metrics: credit and debit max profit / loss, breakeven, R:R, ₹ for the quantity', () => {
+  const c = spreadMetrics({ kind: 'credit', optionType: 'CE', shortStrike: 26050, longStrike: 26350, buyPrice: 30, sellPrice: 100, qty: 65 });
+  assert.deepEqual(c, { net: 70, width: 300, maxProfit: 70, maxLoss: 230, breakeven: 26120, rr: 0.3, maxProfitRs: 4550, maxLossRs: 14950 });
+  const d = spreadMetrics({ kind: 'debit', optionType: 'PE', shortStrike: 25750, longStrike: 26050, buyPrice: 120, sellPrice: 20, qty: 65 });
+  assert.deepEqual(d, { net: 100, width: 300, maxProfit: 200, maxLoss: 100, breakeven: 25950, rr: 2, maxProfitRs: 13000, maxLossRs: 6500 });
+  assert.equal(spreadMetrics({ kind: 'credit', optionType: 'CE', shortStrike: 1, longStrike: 2, buyPrice: NaN, sellPrice: 1 }), null);
+});
+
+test('trigger: opens its spread automatically — buy leg first — once per firing; the notification shows R:R', async () => {
+  const { db, trader, fills, sent } = setup();
+  db.prepare("INSERT INTO alerts (id, name, config, state, created_at, updated_at) VALUES ('t1', 'NIFTY 26000 breakout', '{}', 'off', 0, 0)").run();
+  const trig = { id: 't1', name: 'NIFTY 26000 breakout' };
+  await trader.openTrigger(trig, { kind: 'debit', bias: 'bearish', lots: 2 }, NOW);
+  await trader.openTrigger(trig, { kind: 'debit', bias: 'bearish', lots: 2 }, NOW); // same firing again: ignored
+  const ps = listPositions(db);
+  assert.equal(ps.length, 1);
+  const [p] = ps;
+  assert.deepEqual([p.status, p.triggerId, p.strategyId, p.kind, p.side, p.lots, p.qty], ['open', 't1', null, 'debit', 'short', 2, 130]);
+  assert.deepEqual(fills, ['BUY NIFTY2026121526050PE', 'SELL NIFTY2026121525750PE']);
+  assert.match(sent.at(-1).text, /NIFTY 26000 breakout<\/b> · debit spread placed/);
+  assert.match(sent.at(-1).text, /Buy 26050 PE \/ Sell 25750 PE/);
+  assert.match(sent.at(-1).text, /R:R/);
+
+  // Closing: sold leg bought back first.
+  await trader.act(`tr:${p.id}:close`);
+  assert.deepEqual(fills.slice(2), ['BUY NIFTY2026121525750PE', 'SELL NIFTY2026121526050PE']);
+});
+
+test('trigger: safety limits still apply (Stop new trades)', async () => {
+  const { db, trader, fills } = setup();
+  saveTradingSettings(db, { stopped: true });
+  const p = await trader.openTrigger({ id: 't2', name: 'T2' }, { kind: 'credit', bias: 'bullish', lots: 1 }, NOW);
+  assert.equal(p.status, 'skipped');
+  assert.match(p.error, /stopped/);
+  assert.equal(fills.length, 0);
+});
+
+test('preview: strikes, live leg prices and R:R for what a trigger would trade now', async () => {
+  const { db } = setup();
+  const bySymbol = Object.fromEntries(instruments.map((i) => [i.tradingsymbol, i.instrument_token]));
+  const live = { [NIFTY_TOKEN]: 26041, [bySymbol.NIFTY2026121526050PE]: 95, [bySymbol.NIFTY2026121525750PE]: 25 };
+  const trader = createTrader(db, { kiteFor: () => ({}), loadInstruments: async () => instruments, quote: (t) => (live[t] ? { ltp: live[t], ts: NOW } : {}), now: () => NOW });
+  const v = await trader.previewSpread({ kind: 'credit', bias: 'bullish', lots: 1 });
+  assert.equal(spreadText(v), 'Sell 26050 PE / Buy 25750 PE');
+  assert.deepEqual([v.metrics.net, v.metrics.maxProfit, v.metrics.maxLoss, v.metrics.rr, v.metrics.breakeven], [70, 70, 230, 0.3, 25980]);
 });

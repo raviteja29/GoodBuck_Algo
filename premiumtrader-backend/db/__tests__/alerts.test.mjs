@@ -162,7 +162,7 @@ test('validation: price and line alerts', () => {
   const p = validateAlert({ target: gift, watch: 'price', op: '>', value: '26500', timeframe: '15minute' });
   assert.deepEqual(p.errors, []);
   assert.equal(p.value.name, 'GIFT NIFTY: Price crosses above 26,500');
-  assert.deepEqual(p.value.config, { target: gift, watch: 'price', timeframe: 'minute', op: '>', value: 26500, repeatMin: 5 });
+  assert.deepEqual(p.value.config, { target: gift, watch: 'price', timeframe: 'minute', op: '>', value: 26500, repeatMin: 5, action: { type: 'notify' } });
 
   const l = validateAlert({ target: gift, watch: 'line', timeframe: '15minute', left: { type: 'hma', period: 50 }, op: '=', value: 26500 });
   assert.deepEqual(l.errors, []);
@@ -317,4 +317,34 @@ test('engine: live price alert fires on the first tick past the level, not on th
   await engine.syncLive(IST(2026, 12, 9, 9, 0));
   assert.deepEqual(synced.at(-1), [null, [291849]]);
   assert.equal(db.prepare('SELECT error FROM alerts').get().error, 'Waiting for Kite login');
+});
+
+test('trigger: a spread action trades once on the tick, turns itself off (no ringing), and waits for NSE hours', async () => {
+  const { db, sent } = setup();
+  const trades = [];
+  const feed = { sync() {}, status: () => ({ connected: true }) };
+  const engine = createAlertEngine(db, { kiteFor: () => ({}), telegram: { send: async (text) => { sent.push({ text }); } }, feed, log: { error() {}, warn() {} }, onTrade: (row, action, ts) => trades.push([row.id, action, ts]) });
+  const { value, errors } = validateAlert({ target: { kind: 'instrument', token: 256265, symbol: 'NIFTY 50', exchange: 'NSE' }, watch: 'price', op: '>', value: 26000, action: { type: 'spread', kind: 'credit', bias: 'bullish', lots: 2 } });
+  assert.deepEqual(errors, []);
+  db.prepare("UPDATE alerts SET config = ? WHERE id = 'a1'").run(JSON.stringify(value.config));
+
+  // Before the open (08:50): the move past the level doesn't trade yet.
+  const pre = IST(2026, 12, 8, 8, 50);
+  await engine.syncLive(pre);
+  engine.onPrice(256265, 25990, pre);
+  engine.onPrice(256265, 26020, pre + 60000);
+  assert.equal(trades.length, 0);
+  // First tick after 09:15: the move counts (was 25,990 at the last in-hours look).
+  const open = IST(2026, 12, 8, 9, 15);
+  engine.onPrice(256265, 26030, open + 1000);
+  engine.onPrice(256265, 25990, open + 2000);
+  engine.onPrice(256265, 26050, open + 3000);
+  assert.deepEqual(trades, [['a1', { type: 'spread', kind: 'credit', bias: 'bullish', lots: 2 }, open + 1000]]);
+  const row = db.prepare('SELECT * FROM alerts').get();
+  assert.equal(row.state, 'off');
+  assert.equal(sent.length, 0, 'the trader sends the trade message, not the alert');
+  assert.match(db.prepare("SELECT message FROM alert_events WHERE kind = 'fired'").get().message, /Bullish credit spread · 300W · 2 lots/);
+
+  const bad = validateAlert({ target: { kind: 'instrument', token: 1 }, watch: 'price', op: '>', value: 1, action: { type: 'spread', kind: 'iron', bias: 'up', lots: 0 } });
+  assert.deepEqual(bad.errors.map((e) => e.field), ['action.kind', 'action.bias', 'action.lots']);
 });
