@@ -5,6 +5,7 @@ let ws = null;
 let tickSubscribers = new Set();
 let instrumentTokens = new Set();
 let connectionAttempts = 0;
+let reconnectTimer = null;
 const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY_BASE = 1000; // Start with 1 second delay
 
@@ -41,15 +42,26 @@ function updateConnectionStatus(newStatus) {
  * Establish WebSocket connection with authentication
  */
 async function setupWebSocket() {
-  // Close existing connection if any
+  // A newer setup replaces any pending reconnect.
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
+  // Close existing connection if any. Detach its handlers first: a replaced
+  // socket must not schedule a reconnect of its own (that reconnect would close
+  // the new socket, which would schedule another, … a loop once per second).
   if (ws) {
     console.log('Closing existing WebSocket connection');
+    const old = ws;
+    ws = null;
+    old.onopen = old.onmessage = old.onerror = old.onclose = null;
+    if (old._pingInterval) clearInterval(old._pingInterval);
     try {
-      ws.close();
+      old.close(1000, 'replaced');
     } catch (err) {
       console.error('Error closing existing WebSocket:', err);
     }
-    ws = null;
   }
 
   updateConnectionStatus('connecting');
@@ -94,7 +106,7 @@ async function setupWebSocket() {
       connectionAttempts = 0;
 
       // Start ping interval (every 25 seconds) to keep the connection alive
-      pingInterval = setInterval(() => {
+      pingInterval = ws._pingInterval = setInterval(() => {
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'pong' }));
         }
@@ -268,7 +280,7 @@ async function setupWebSocket() {
           const delay = Math.min(30000, RECONNECT_DELAY_BASE * Math.pow(2, connectionAttempts - 1));
           console.log(`Attempting to reconnect in ${delay / 1000}s... (Attempt ${connectionAttempts}/${MAX_RECONNECT_ATTEMPTS})`);
 
-          setTimeout(setupWebSocket, delay);
+          reconnectTimer = setTimeout(() => { reconnectTimer = null; setupWebSocket(); }, delay);
         } else {
           console.error(`Maximum reconnection attempts (${MAX_RECONNECT_ATTEMPTS}) reached. Please refresh the page.`);
           updateConnectionStatus('failed');
