@@ -30,7 +30,8 @@ import { randomUUID } from 'node:crypto';
 import { getMeta, setMeta } from './db/index.js';
 import { loadKiteSession } from './kiteSession.js';
 import { requireSession, listStrategies, getStrategy } from './strategies.js';
-import { notifyChannels } from './alerts.js';
+import { notifyChannels, nseOpen } from './alerts.js';
+import { validateExits, checkExits, positionNow, exitTokens, ruleText } from './exits.js';
 import { escapeHtml } from './telegram.js';
 import { checkActionSignature } from './push.js';
 
@@ -56,6 +57,7 @@ const REPRICES = 3;
 const LEG_ATTEMPTS = 3;
 const IST_MS = 330 * 60000;
 const OPEN_STATES = ['opening', 'open', 'partial', 'closing'];
+const EXIT_RETRY_MS = 30000; // after a failed close on an exit rule, wait before trying again
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -410,6 +412,9 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
       return pos;
     }
     pos = patchPosition(db, posId, { status: 'open', legs, openedAt: clock(), error: null }, clock());
+    const margin = await marginFor(legs);
+    if (margin) pos = patchPosition(db, posId, { margin }, clock());
+    refreshWatch();
     const m = spreadMetrics({ ...plan, buyPrice: legs[0].entry.price, sellPrice: legs[1].entry.price, qty: legs[1].entry.qty });
     const netWord = plan.kind === 'debit' ? 'Debit' : 'Credit';
     await notify(
@@ -417,7 +422,67 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
       `${mode === 'paper' ? 'Paper: ' : ''}${spreadText(plan)} ${plan.expiry} placed. ${netWord} ${num(m.net)} pts, R:R ${num(m.rr)}.`,
       { title: `${s.name}: spread placed` },
     );
+    if (pos.exits?.length) await notify(`<b>${escapeHtml(s.name)}</b> · exits set\n${pos.exits.map((r) => escapeHtml(ruleText(r))).join('\n')}${margin ? `\nMargin ${rupees(margin)}` : ''}`, pos.exits.map(ruleText).join(' · '), { title: `${s.name}: exits set` });
     return pos;
+  }
+
+  /** Margin Kite blocks for the spread (both legs together, with the hedge benefit), or null. */
+  async function marginFor(legs) {
+    try {
+      const session = loadKiteSession(db, clock());
+      if (!session || !kiteFor) return null;
+      const kc = kiteFor(session.access_token);
+      if (typeof kc.orderBasketMargins !== 'function') return null;
+      const orders = legs.map((l) => ({ exchange: 'NFO', tradingsymbol: l.symbol, transaction_type: l.role === 'buy' ? 'BUY' : 'SELL', variety: 'regular', product: 'NRML', order_type: 'MARKET', quantity: l.entry?.qty ?? l.qty, price: 0 }));
+      const r = await kc.orderBasketMargins(orders, false, 'compact');
+      const total = Number(r?.final?.total ?? r?.initial?.total);
+      return total > 0 ? r2(total) : null;
+    } catch (e) {
+      log.warn?.(`[TRADE] margin: ${e.message}`);
+      return null;
+    }
+  }
+
+  // ----- exit rules, checked on every tick -----
+  let watch = [];            // open positions with exit rules: [{ pos, tokens:Set }]
+  const exiting = new Set(); // position ids being closed by a rule
+  const retryAt = new Map(); // position id → don't try an exit rule again before
+  function refreshWatch() {
+    watch = db.prepare("SELECT * FROM trade_positions WHERE status = 'open' AND exits IS NOT NULL").all().map(rowToPosition)
+      .filter((p) => p.exits?.length)
+      .map((pos) => ({ pos, tokens: new Set([...pos.legs.map((l) => l.token), ...exitTokens(pos.exits)]) }));
+  }
+  const lastPrice = (t) => { const q = quote(t); return Number.isFinite(q?.ltp) ? q.ltp : null; };
+
+  /** A live tick: close any open spread whose exit rule is now met (NSE hours only). */
+  function onPrice(token, ltp, t = clock()) {
+    if (!watch.length || !nseOpen(t)) return;
+    for (const { pos, tokens } of watch) {
+      if (!tokens.has(Number(token)) || exiting.has(pos.id) || (retryAt.get(pos.id) || 0) > t) continue;
+      const prices = Object.fromEntries([...tokens].map((k) => [k, lastPrice(k)]));
+      prices[Number(token)] = ltp;
+      const hit = checkExits(pos, prices);
+      if (!hit) continue;
+      exiting.add(pos.id);
+      log.info?.(`[TRADE] ${hit.text} → closing ${pos.id}`);
+      serial(queueKey(pos), () => closeSpread(pos.id, hit.text))
+        .then((p) => { if (p?.status !== 'closed') retryAt.set(pos.id, clock() + EXIT_RETRY_MS); })
+        .catch((e) => { log.warn?.(`[TRADE] exit ${pos.id}: ${e.message}`); retryAt.set(pos.id, clock() + EXIT_RETRY_MS); })
+        .finally(() => { exiting.delete(pos.id); refreshWatch(); });
+    }
+  }
+
+  /** Set (replace) the exit rules of an open spread. */
+  function setExits(posId, input) {
+    const pos = getPosition(db, posId);
+    if (!pos) throw Object.assign(new Error('Trade not found'), { status: 404 });
+    if (!['open', 'partial', 'opening', 'planned', 'awaiting'].includes(pos.status)) throw Object.assign(new Error(`The spread is ${pos.status}`), { status: 409 });
+    const { errors, value } = validateExits(input);
+    if (errors.length) throw Object.assign(new Error(errors[0].message), { status: 400, errors });
+    const next = patchPosition(db, posId, { exits: value }, clock());
+    retryAt.delete(posId);
+    refreshWatch();
+    return next;
   }
 
   async function closeSpread(posId, reason) {
@@ -445,10 +510,12 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
       }
     }
     const pnl = spreadPnl(legs.filter((l) => l.entry));
+    const pct = pos.margin > 0 && Number.isFinite(pnl) ? ` · ${r2((pnl / pos.margin) * 100)}% on margin` : '';
     pos = patchPosition(db, posId, { status: 'closed', legs, pnl, closedAt: clock(), error: null, exitRequestedAt: null }, clock());
+    refreshWatch();
     await notify(
-      `${pnl >= 0 ? '🟢' : '🔴'} ${pos.mode === 'paper' ? '<b>Paper</b> · ' : ''}<b>${escapeHtml(s.name)}</b> · spread closed (${escapeHtml(reason)})\n${escapeHtml(spreadText(pos))} · <b>${rupees(pnl)}</b>`,
-      `${pos.mode === 'paper' ? 'Paper: ' : ''}${spreadText(pos)} closed (${reason}). P&L ${rupees(pnl)}.`,
+      `${pnl >= 0 ? '🟢' : '🔴'} ${pos.mode === 'paper' ? '<b>Paper</b> · ' : ''}<b>${escapeHtml(s.name)}</b> · spread closed (${escapeHtml(reason)})\n${escapeHtml(spreadText(pos))} · <b>${rupees(pnl)}</b>${pct}`,
+      `${pos.mode === 'paper' ? 'Paper: ' : ''}${spreadText(pos)} closed (${reason}). P&L ${rupees(pnl)}${pct}.`,
       { title: `${s.name}: spread closed` },
     );
     return pos;
@@ -555,8 +622,9 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
     return serial(`trigger:${trigger.id}`, async () => {
       const now = clock();
       const id = randomUUID();
-      const res = db.prepare(`INSERT OR IGNORE INTO trade_positions (id, strategy_id, trigger_id, kind, mode, side, signal_ts, status, lots, qty, legs, created_at, updated_at)
-        VALUES (?, NULL, ?, ?, ?, ?, ?, 'planned', ?, 0, '[]', ?, ?)`).run(id, trigger.id, action.kind, tradingSettings(db).live ? 'live' : 'paper', BIASES[action.bias], ts, action.lots, now, now);
+      const exits = action.exits?.length ? JSON.stringify(action.exits) : null;
+      const res = db.prepare(`INSERT OR IGNORE INTO trade_positions (id, strategy_id, trigger_id, kind, mode, side, signal_ts, status, lots, qty, legs, exits, created_at, updated_at)
+        VALUES (?, NULL, ?, ?, ?, ?, ?, 'planned', ?, 0, '[]', ?, ?, ?)`).run(id, trigger.id, action.kind, tradingSettings(db).live ? 'live' : 'paper', BIASES[action.bias], ts, action.lots, exits, now, now);
       if (!res.changes) return null;
       return openSpread(id);
     }).catch((e) => { log.warn?.(`[TRADE] trigger ${trigger.name}: ${e.message}`); return null; });
@@ -576,11 +644,14 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
   function feedTokens() {
     const anyTrigger = db.prepare("SELECT config FROM alerts WHERE state = 'armed'").all().some((r) => P(r.config)?.action?.type === 'spread');
     const anyOn = anyTrigger || listStrategies(db).some((s) => s.status === 'active' && strategyPrefs(db, s.id).mode !== 'alerts');
-    const legs = db.prepare("SELECT legs FROM trade_positions WHERE status IN ('opening','open','partial','closing')").all().flatMap((r) => P(r.legs) || []);
-    return [...new Set([...(anyOn ? [NIFTY_TOKEN] : []), ...legs.map((l) => l.token)])];
+    const open = db.prepare("SELECT legs, exits FROM trade_positions WHERE status IN ('opening','open','partial','closing')").all();
+    const legs = open.flatMap((r) => P(r.legs) || []);
+    refreshWatch();
+    return [...new Set([...(anyOn ? [NIFTY_TOKEN] : []), ...legs.map((l) => l.token), ...open.flatMap((r) => exitTokens(P(r.exits)))])];
   }
 
-  return { reconcile, act, openSpread, closeSpread, openTrigger, previewSpread, feedTokens, blockedReason, wanted: (id) => strategyPrefs(db, id).mode !== 'alerts' };
+  refreshWatch();
+  return { reconcile, act, openSpread, closeSpread, openTrigger, previewSpread, onPrice, setExits, feedTokens, blockedReason, wanted: (id) => strategyPrefs(db, id).mode !== 'alerts' };
 }
 
 // ---------- /api/trading ----------
@@ -603,7 +674,9 @@ export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
     const now = Date.now();
     const positions = listPositions(db, { since: now - 7 * 86400000 }).map((p) => {
       const marks = Object.fromEntries((p.legs || []).map((l) => [l.token, quote(l.token)?.ltp]));
-      return { ...p, livePnl: ['open', 'partial', 'closing'].includes(p.status) ? spreadPnl(p.legs.filter((l) => l.entry), marks) : null };
+      for (const t of exitTokens(p.exits)) marks[t] = quote(t)?.ltp;
+      const live = ['open', 'partial', 'closing'].includes(p.status);
+      return { ...p, livePnl: live ? spreadPnl(p.legs.filter((l) => l.entry), marks) : null, now: live ? positionNow(p, marks) : null, exitsText: (p.exits || []).map(ruleText) };
     });
     const strategies = listStrategies(db).map((s) => ({ id: s.id, name: s.name, status: s.status, ...strategyPrefs(db, s.id) }));
     res.json({
@@ -632,6 +705,10 @@ export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
   r.put('/strategies/:id', json, (req, res) => {
     if (!getStrategy(db, req.params.id)) return res.status(404).json({ error: 'Strategy not found' });
     try { res.json(saveStrategyPrefs(db, req.params.id, req.body || {})); } catch (e) { fail(res, e); }
+  });
+
+  r.put('/positions/:id/exits', json, (req, res) => {
+    try { res.json(trader.setExits(req.params.id, req.body?.exits)); } catch (e) { fail(res, e); }
   });
 
   r.post('/positions/:id/:what', async (req, res) => {

@@ -31,6 +31,7 @@ import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { computeTrendSeries, trendWarmup, INDICATOR_TYPES } from './strategy/indicators.js';
 import { getMeta, setMeta } from './db/index.js';
 import { escapeHtml } from './telegram.js';
+import { validateExits } from './exits.js';
 import { vapidKeys, validSubscription, saveSubscription, removeSubscription, hasSubscription, checkOffSignature } from './push.js';
 
 export const ALERT_TIMEFRAMES = { minute: 1, '3minute': 3, '5minute': 5, '10minute': 10, '15minute': 15, '30minute': 30, '60minute': 60 };
@@ -143,7 +144,9 @@ export function validateAlert(input = {}) {
     if (!SPREAD_KINDS.includes(a.kind)) err('action.kind', 'Pick credit or debit');
     if (!BIAS_LIST.includes(a.bias)) err('action.bias', 'Pick bullish or bearish');
     if (!Number.isInteger(lots) || lots < 1 || lots > 100) err('action.lots', 'Lots must be a whole number from 1 to 100');
-    action = { type: 'spread', kind: a.kind, bias: a.bias, lots };
+    const ex = validateExits(a.exits || []);
+    ex.errors.forEach((e) => err(`action.${e.field}`, e.message));
+    action = { type: 'spread', kind: a.kind, bias: a.bias, lots, ...(ex.value.length ? { exits: ex.value } : {}) };
   }
 
   const config = { target, watch, timeframe, ...(left ? { left } : {}), op, ...(right ? { right } : {}), ...(value != null ? { value } : {}), repeatMin, action };

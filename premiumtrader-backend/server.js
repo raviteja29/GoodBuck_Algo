@@ -184,7 +184,7 @@ let alertEngine = null;
 let liveEngine = null;
 const priceFeed = createPriceFeed({
   WebSocketImpl: WebSocket, apiKey: process.env.KITE_API_KEY,
-  onPrice: (t, p, n) => { alertEngine?.onPrice(t, p, n); liveEngine?.onPrice(t, p, n); },
+  onPrice: (t, p, n) => { alertEngine?.onPrice(t, p, n); liveEngine?.onPrice(t, p, n); trader?.onPrice(t, p, n); },
 });
 alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push, feed: priceFeed, onTrade: (row, action, ts) => trader?.openTrigger(row, action, ts) });
 // Phase 3: strategies switched On run live (same Cross Pullback code as the backtest).
