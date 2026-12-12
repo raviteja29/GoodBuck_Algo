@@ -1,0 +1,63 @@
+/* Phone layout (iPhone app): bottom tab bar, one column, room for the notch and home bar. */
+@media (max-width: 760px) {
+  .gb { padding-top: env(safe-area-inset-top); }
+  .gb-nav {
+    position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 40;
+    height: auto; flex-direction: row; justify-content: space-around; gap: 0; overflow: visible;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--gb-separator);
+  }
+  .gb-brand, .gb-nav-desk { display: none; }
+  .gb-nav-item {
+    flex: 1 1 0; flex-direction: column; justify-content: center; gap: 2px;
+    min-height: 50px; padding: 4px 0; font-size: 11px; text-align: center; border-radius: 10px;
+  }
+  .gb-nav-item[aria-current='page'] { background: transparent; color: var(--gb-blue); font-weight: 600; }
+  .gb-nav-item svg { width: 24px; height: 24px; }
+  .gb-main { padding: 16px 14px calc(96px + env(safe-area-inset-bottom)); gap: 20px; }
+  .gb-subtitle { font-size: 14px; }
+
+  /* Forms: label above the control when there's no room beside it */
+  .gb-row { flex-wrap: wrap; gap: 8px 12px; padding: 8px 14px; }
+  .gb-row-label { flex: 1 1 140px; }
+  .gb-row .gb-segmented, .gb-al-cond, .gb-combo { margin-left: auto; }
+  .gb-al-cond { justify-content: flex-end; }
+  .gb-combo { flex: 1 1 100%; max-width: none; }
+
+  /* Lists: actions on their own line */
+  .gb-al-row { padding: 12px 14px; }
+  .gb-al-row .gb-strat-actions { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .gb-al-row .gb-switch-label { margin-left: auto; }
+
+  /* Buttons big enough for a thumb */
+  .gb-btn, .gb-pill { min-height: 44px; }
+  .gb-tr-pos .gb-al-actions .gb-btn-danger { flex: 1 1 auto; }
+
+  /* Triggers */
+  .gb-tr-status { gap: 6px 16px; font-size: 13px; }
+  .gb-tr-pos { padding: 12px 14px; }
+  .gb-tr-pos-head { flex-direction: column-reverse; gap: 6px; }
+  .gb-tr-pnl { align-items: flex-start; }
+  .gb-tr-pnl-big { font-size: 30px; }
+  .gb-tr-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gb-tr-exits { padding: 0 0 8px; }
+  .gb-tr-cond-row select, .gb-tr-cond-row input[type='number'] { min-height: 40px; font-size: 16px; }
+  .gb-tr-preview { padding: 12px; }
+  .gb-tr-filters { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+
+  /* Inputs: 16px stops iPhone zooming in on focus */
+  .gb input, .gb select { font-size: 16px; }
+
+  /* Tables scroll inside their card instead of widening the page */
+  .gb-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .gb-live-table td:last-child { min-width: 0; }
+  .gb-tr-recent .gb-phone-hide { display: none; }
+
+  .gb-phone-only { display: block; }
+  .gb-desk-only { display: none; }
+  .gb-td-cards { list-style: none; margin: 0; padding: 0; }
+  .gb-td-cards li { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; font-size: 14px; border-top: 1px solid var(--gb-separator); }
+  .gb-td-cards li:first-child { border-top: none; }
+  .gb-td-line { display: flex; justify-content: space-between; gap: 12px; }
+}
+@media (min-width: 761px) { .gb-phone-only { display: none; } }

@@ -83,17 +83,28 @@ const TradesPage = () => {
 
       <section aria-labelledby="td-all" className="gb-section">
         <div className="gb-section-head"><h2 id="td-all" className="gb-h2">All trades</h2><span className="gb-muted">{rows.length}</span></div>
-        <div className="gb-card gb-table-wrap">
+        {rows.length > 0 && (
+          <ul className="gb-card gb-list gb-phone-only gb-td-cards">
+            {rows.map((p) => (
+              <li key={p.id}>
+                <div className="gb-td-line"><b>{p.source?.name}</b><b className={signCls(p.pnl)}>{rupees(p.pnl)}{p.margin > 0 && Number.isFinite(p.pnl) ? ` · ${fmt((p.pnl / p.margin) * 100)}%` : ''}</b></div>
+                <div>{p.kind === 'debit' ? 'Debit' : 'Credit'} · {spreadName(p)} · {p.lots} lot{p.lots > 1 ? 's' : ''}</div>
+                <div className="gb-muted gb-live-small">{timeText(p.openedAt || p.createdAt)} · {p.mode === 'paper' ? 'Paper' : 'Real'} · <span className={`gb-live-stage is-${p.status}`}>{STATUS[p.status] || p.status}</span>{p.exitReason || p.error ? ` · ${p.exitReason || p.error}` : ''}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className={`gb-card gb-table-wrap${rows.length ? ' gb-desk-only' : ''}`}>
           {!rows.length ? <p className="gb-muted gb-live-pad">{data ? 'No trades in this period.' : 'Loading…'}</p> : (
             <table className="gb-table gb-live-table gb-tr-recent">
-              <thead><tr><th scope="col">Opened</th><th scope="col">From</th><th scope="col">Spread</th><th scope="col">Entry</th><th scope="col">Result</th><th scope="col">P&amp;L</th></tr></thead>
+              <thead><tr><th scope="col">Opened</th><th scope="col">From</th><th scope="col">Spread</th><th scope="col" className="gb-phone-hide">Entry</th><th scope="col">Result</th><th scope="col">P&amp;L</th></tr></thead>
               <tbody>
                 {rows.map((p) => (
                   <tr key={p.id}>
                     <td className="gb-live-nowrap">{timeText(p.openedAt || p.createdAt)}{p.closedAt ? <div className="gb-muted gb-live-small">closed {timeText(p.closedAt)}</div> : null}</td>
                     <td>{p.source?.name}<div className="gb-muted gb-live-small">{p.source?.type === 'trigger' ? 'Trigger' : 'Strategy'} · {p.mode === 'paper' ? 'Paper' : 'Real'}</div></td>
                     <td>{p.kind === 'debit' ? 'Debit' : 'Credit'} · {spreadName(p)}<div className="gb-muted gb-live-small">{p.expiry || ''} · {p.lots} lot{p.lots > 1 ? 's' : ''}</div></td>
-                    <td className="gb-live-nowrap">{Number.isFinite(entryNet(p)) ? `${fmt(entryNet(p))} pts` : '—'}{p.margin ? <div className="gb-muted gb-live-small">margin {rupees(p.margin)}</div> : null}</td>
+                    <td className="gb-live-nowrap gb-phone-hide">{Number.isFinite(entryNet(p)) ? `${fmt(entryNet(p))} pts` : '—'}{p.margin ? <div className="gb-muted gb-live-small">margin {rupees(p.margin)}</div> : null}</td>
                     <td><span className={`gb-live-stage is-${p.status}`}>{STATUS[p.status] || p.status}</span><div className="gb-muted gb-live-small">{p.exitReason || p.error || ''}</div></td>
                     <td className={`gb-live-nowrap ${signCls(p.pnl)}`}>{rupees(p.pnl)}{p.margin > 0 && Number.isFinite(p.pnl) ? <div className="gb-live-small">{fmt((p.pnl / p.margin) * 100)}%</div> : null}</td>
                   </tr>

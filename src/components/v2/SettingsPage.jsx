@@ -8,7 +8,7 @@ import '../../styles/triggers.css';
 
 // Settings: things you set once and rarely change.
 
-const SettingsPage = () => {
+const SettingsPage = ({ onLogout }) => {
   const [trading, setTrading] = useState(null);
   const [error, setError] = useState(null);
   const load = useCallback(() => LiveService.trading().then((t) => { setTrading(t); setError(null); }).catch((e) => setError(e.message)), []);
@@ -46,6 +46,12 @@ const SettingsPage = () => {
           </div>
         </div>
       </section>
+
+      {onLogout && (
+        <section className="gb-section gb-phone-only" aria-label="Account">
+          <button type="button" className="gb-btn gb-btn-secondary" onClick={onLogout}>Log out</button>
+        </section>
+      )}
     </>
   );
 };
