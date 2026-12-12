@@ -656,6 +656,18 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
 
 // ---------- /api/trading ----------
 
+/** Where a spread came from, for lists: the trigger's or the strategy's name. */
+function sourceOf(db, p) {
+  if (p.triggerId) return { type: 'trigger', name: db.prepare('SELECT name FROM alerts WHERE id = ?').get(p.triggerId)?.name || 'Trigger (deleted)' };
+  return { type: 'strategy', name: getStrategy(db, p.strategyId)?.name || 'Strategy (deleted)' };
+}
+
+/** Every spread opened in the last `days` days (trade history), newest first. */
+export function tradeHistory(db, { days = 90, now = Date.now() } = {}) {
+  return db.prepare(`SELECT * FROM trade_positions WHERE created_at >= ? AND status NOT IN ('awaiting','expired')
+    ORDER BY created_at DESC`).all(now - days * 86400000).map(rowToPosition).map((p) => ({ ...p, source: sourceOf(db, p), exitsText: (p.exits || []).map(ruleText) }));
+}
+
 export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
   const r = express.Router();
   const json = express.json();
@@ -676,7 +688,7 @@ export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
       const marks = Object.fromEntries((p.legs || []).map((l) => [l.token, quote(l.token)?.ltp]));
       for (const t of exitTokens(p.exits)) marks[t] = quote(t)?.ltp;
       const live = ['open', 'partial', 'closing'].includes(p.status);
-      return { ...p, livePnl: live ? spreadPnl(p.legs.filter((l) => l.entry), marks) : null, now: live ? positionNow(p, marks) : null, marks: live ? marks : null, exitsText: (p.exits || []).map(ruleText) };
+      return { ...p, source: sourceOf(db, p), livePnl: live ? spreadPnl(p.legs.filter((l) => l.entry), marks) : null, now: live ? positionNow(p, marks) : null, marks: live ? marks : null, exitsText: (p.exits || []).map(ruleText) };
     });
     const strategies = listStrategies(db).map((s) => ({ id: s.id, name: s.name, status: s.status, ...strategyPrefs(db, s.id) }));
     res.json({
@@ -696,6 +708,11 @@ export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
     const lots = Number(req.query.lots || 1);
     if (!SPREAD_KINDS.includes(kind) || !(bias in BIASES) || !Number.isInteger(lots) || lots < 1 || lots > 100) return res.status(400).json({ error: 'Check kind, bias and lots' });
     try { res.json(await trader.previewSpread({ kind, bias, lots })); } catch (e) { res.status(503).json({ error: e.message }); }
+  });
+
+  r.get('/history', (req, res) => {
+    const days = Math.min(400, Math.max(1, Number(req.query.days) || 90));
+    res.json({ days, positions: tradeHistory(db, { days }) });
   });
 
   r.put('/settings', json, (req, res) => {

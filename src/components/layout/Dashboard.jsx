@@ -6,13 +6,13 @@ import BacktestPage from '../v2/BacktestPage';
 import OptionsPage from '../v2/OptionsPage';
 import TriggersPage from '../v2/TriggersPage';
 import LivePage from '../v2/LivePage';
-import StrategyHub from '../StrategyHub';
-import TradingService from '../../services/TradingService';
+import TradesPage from '../v2/TradesPage';
+import SettingsPage from '../v2/SettingsPage';
 import '../../styles/v2.css';
 
 // The section lives in the URL hash so refresh and the browser back button work:
-// #triggers (home), #strategies, #strategies/new, #strategies/<id>, #backtests, #backtests/<strategyId>, #options, #live, #performance
-// (#alerts is the old name of #triggers.)
+// #triggers (home), #strategies, #strategies/new, #strategies/<id>, #backtests, #backtests/<strategyId>, #live, #trades, #settings, #options (research)
+// (#alerts is the old name of #triggers, #performance of #trades.)
 const parseHash = () => {
   const [raw = '', id = null, action = null] = window.location.hash.replace(/^#\/?/, '').split('/');
   const section = raw === 'alerts' ? 'triggers' : raw || 'triggers';
@@ -21,9 +21,6 @@ const parseHash = () => {
 
 const Dashboard = ({ onLogout }) => {
   const [route, setRoute] = useState(parseHash);
-
-  // Order polling dispatches 'orderUpdate' events that StrategyHub listens to.
-  useEffect(() => TradingService.startOrderPolling(10000), []);
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash());
@@ -64,13 +61,10 @@ const Dashboard = ({ onLogout }) => {
     page = <LivePage />;
   } else if (route.section === 'triggers') {
     page = <TriggersPage />;
-  } else if (route.section === 'performance') {
-    page = (
-      <div className="gb-legacy">
-        <h1 className="gb-title" style={{ marginBottom: 12 }}>Performance</h1>
-        <StrategyHub key="performance" initialTab="positions" />
-      </div>
-    );
+  } else if (route.section === 'trades' || route.section === 'performance') {
+    page = <TradesPage />;
+  } else if (route.section === 'settings') {
+    page = <SettingsPage />;
   } else {
     page = (
       <StrategiesPage
@@ -81,7 +75,8 @@ const Dashboard = ({ onLogout }) => {
     );
   }
 
-  const section = ['triggers', 'backtests', 'options', 'live', 'performance'].includes(route.section) ? route.section : 'strategies';
+  // Menu item to highlight: backtests belong to Strategies, research (options) to Settings.
+  const section = { triggers: 'triggers', live: 'live', trades: 'trades', performance: 'trades', settings: 'settings', options: 'settings' }[route.section] || 'strategies';
 
   return (
     <AppShell section={section} onNavigate={(s) => go(s)} onLogout={onLogout}>

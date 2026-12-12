@@ -129,7 +129,7 @@ export default function LiveTrading({ state, reload, names }) {
       <section aria-labelledby="lv-trading" className="gb-section">
         <div className="gb-section-head"><h2 id="lv-trading" className="gb-h2">Trading</h2><span className="gb-muted">NIFTY 300W spreads from GIFT NIFTY signals</span></div>
         {error && <div className="gb-note gb-note-error" role="alert">{error}</div>}
-        <TradingSettings state={state} reload={reload} onError={setError} />
+        <p className="gb-muted gb-live-small">{state.settings.live ? 'Real orders' : 'Paper (no orders)'}{state.settings.stopped ? ' · new trades stopped' : ''} · today {rupees(state.realisedToday)} · change in <a href="#settings">Settings</a>.</p>
       </section>
       <section aria-labelledby="lv-positions" className="gb-section">
         <div className="gb-section-head"><h2 id="lv-positions" className="gb-h2">Spreads</h2>{msg && <span className="gb-muted" role="status">{msg}</span>}</div>
