@@ -24,7 +24,7 @@ import { alertsRouter, createAlertEngine, telegramHooks } from './alerts.js';
 import { createTelegram, publicTelegramConfig, saveTelegramConfig } from './telegram.js';
 import { createPush } from './push.js';
 import { createPriceFeed } from './priceFeed.js';
-import { createLiveEngine } from './live.js';
+import { createLiveEngine, liveRouter } from './live.js';
 
 // ES module __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
@@ -186,6 +186,7 @@ const priceFeed = createPriceFeed({
 alertEngine = createAlertEngine(db, { kiteFor, loadInstruments: alertInstruments, telegram, push, feed: priceFeed });
 // Phase 3: strategies switched On run live (same Cross Pullback code as the backtest).
 liveEngine = createLiveEngine(db, { kiteFor, feed: priceFeed, telegram, push });
+app.use('/api/live', liveRouter(db, { verifyToken, engine: liveEngine }));
 app.use('/api/alerts', alertsRouter(db, { verifyToken, engine: alertEngine, telegram, push, loadInstruments: alertInstruments, telegramApi: { publicTelegramConfig, saveTelegramConfig } }));
 
 // 3) Define routes after json parser
