@@ -180,4 +180,7 @@ export const LiveService = {
   saveTradingSettings: (patch) => request('PUT', '/settings', patch, '/api/trading'),
   saveStrategyTrading: (id, patch) => request('PUT', `/strategies/${encodeURIComponent(id)}`, patch, '/api/trading'),
   positionAction: (id, what) => request('POST', `/positions/${encodeURIComponent(id)}/${what}`, undefined, '/api/trading'),
+  // Triggers: what a spread trigger would trade now, and exit rules on an open spread.
+  preview: ({ kind, bias, lots }) => request('GET', `/preview?kind=${kind}&bias=${bias}&lots=${lots}`, undefined, '/api/trading'),
+  setExits: (id, exits) => request('PUT', `/positions/${encodeURIComponent(id)}/exits`, { exits }, '/api/trading'),
 };

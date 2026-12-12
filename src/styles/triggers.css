@@ -1,0 +1,36 @@
+/* Triggers screen */
+.gb-tr-step { margin: 18px 0 6px; padding-left: 16px; font-size: 13px; font-weight: 600; color: var(--gb-text-2); text-transform: uppercase; letter-spacing: 0.04em; }
+.gb-tr-pad { margin: 6px 0; padding-left: 16px; font-size: 13px; }
+.gb-tr-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding: 12px 16px; margin-bottom: 16px; font-size: 14px; }
+.gb-tr-preview { margin: 10px 0; padding: 12px 16px; border-radius: 10px; background: var(--gb-fill); font-size: 14px; }
+.gb-tr-preview-head { margin-bottom: 8px; }
+.gb-tr-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px 16px; margin: 8px 0; }
+.gb-tr-metrics div { min-width: 0; }
+.gb-tr-metrics dt { font-size: 12px; color: var(--gb-text-3); }
+.gb-tr-metrics dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.gb-tr-exits { display: flex; flex-direction: column; gap: 10px; padding: 0 16px 8px; }
+.gb-tr-rule { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 10px; border: 1px solid var(--gb-sep, rgba(128,128,128,0.25)); box-shadow: inset 3px 0 0 var(--gb-green); }
+.gb-tr-rule.is-sl { box-shadow: inset 3px 0 0 var(--gb-red); }
+.gb-tr-rule-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.gb-tr-rule-text { margin: 0; font-size: 13px; color: var(--gb-text-2); }
+.gb-tr-cond { display: flex; flex-direction: column; gap: 4px; }
+.gb-tr-cond-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gb-tr-and { font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--gb-text-3); }
+.gb-tr-other summary { font-size: 12px; color: var(--gb-text-3); cursor: pointer; }
+.gb-tr-pos { padding: 14px 16px; margin-bottom: 12px; }
+.gb-tr-pos-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.gb-tr-pos-head .gb-strat-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gb-tr-pnl { display: flex; flex-direction: column; align-items: flex-end; }
+.gb-tr-pnl-big { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gb-tr-exit-list { margin: 8px 0; font-size: 14px; }
+details.gb-section > summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+/* Exit rule inputs: same dark style as the rest of the app */
+.gb-tr-cond-row select, .gb-tr-cond-row input[type='number'] {
+  background: var(--gb-fill, rgba(118,118,128,0.24)); color: var(--gb-text); border: none; border-radius: 8px;
+  font: inherit; font-size: 14px; min-height: 32px; padding: 0 8px; color-scheme: dark;
+}
+.gb-tr-cond-row input[type='number'] { width: 110px; font-variant-numeric: tabular-nums; }
+/* Recent trades: the last column is P&L (keep its colour) */
+.gb-tr-recent td:last-child { min-width: 0; }
+.gb-tr-recent td.gb-pos { color: var(--gb-green); }
+.gb-tr-recent td.gb-neg { color: var(--gb-red); }

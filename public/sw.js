@@ -15,7 +15,7 @@ self.addEventListener('push', (event) => {
     renotify: true,             // a reminder pops up again instead of replacing silently
     requireInteraction: isAlert || !!act, // stays on screen until you act on it
     icon: '/vite.svg',
-    data: { url: d.url || '/#alerts', alertId: d.alertId, sig: d.sig, act },
+    data: { url: d.url || '/#triggers', alertId: d.alertId, sig: d.sig, act },
     actions: act ? [{ action: 'act', title: act.label }, { action: 'open', title: 'Open' }]
       : isAlert ? [{ action: 'off', title: 'Turn off' }, { action: 'open', title: 'Open' }] : [],
   }));
@@ -41,7 +41,7 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
   event.waitUntil((async () => {
-    const target = new URL(url || '/#alerts', self.location.origin).href;
+    const target = new URL(url || '/#triggers', self.location.origin).href;
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const tab = open.find((c) => c.url.startsWith(self.location.origin));
     if (tab) { await tab.focus(); return tab.navigate(target).catch(() => {}); }

@@ -40,7 +40,7 @@ export function StrategyTradingControls({ s, prefs, onSaved, onError }) {
   );
 }
 
-function TradingSettings({ state, reload, onError }) {
+export function TradingSettings({ state, reload, onError }) {
   const st = state.settings;
   const [busy, setBusy] = useState(false);
   const save = async (patch, ask) => {
