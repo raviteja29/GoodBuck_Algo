@@ -532,7 +532,8 @@ export function tradingRouter(db, { verifyToken, trader, quote = () => ({}) }) {
     const strategies = listStrategies(db).map((s) => ({ id: s.id, name: s.name, status: s.status, ...strategyPrefs(db, s.id) }));
     res.json({
       settings: tradingSettings(db),
-      orderRoute: process.env.KITE_ORDER_PROXY ? 'proxy' : 'direct',
+      // 'static': this server's own IP is the one registered at Kite (KITE_STATIC_IP, set on the droplet).
+      orderRoute: process.env.KITE_ORDER_PROXY ? 'proxy' : process.env.KITE_STATIC_IP ? 'static' : 'direct',
       realisedToday: realisedToday(db, now),
       openLots: openLots(db),
       strategies,
