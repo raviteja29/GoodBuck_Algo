@@ -1,4 +1,4 @@
-// Options archive: saves the NIFTY option contracts at each Cross Pullback
+// Options archive: saves the NIFTY option contracts around each Cross Pullback
 // level, while they're still live (Kite stops serving a contract's data once
 // it has expired).
 //
@@ -6,8 +6,11 @@
 // It stays valid until the next cross, so it can be set on any earlier day.
 // For each trading session the level is valid in (or, if it ends before one
 // opens, the next session after it was set):
-//   strikes = the strike just below and just above the level (only that one
-//             strike when the level is exactly on it), CE and PE of each,
+//   strikes = every strike within TRADE_BAND points of the level, CE and PE of
+//             each, so the legs a trade at that level uses are all saved: the
+//             sell (about 50 OTM), the 300-wide hedge, and the Opp buy, with room
+//             for the GIFT NIFTY / NIFTY gap. The strikes just below and just
+//             above the level are still recorded on the level row,
 //   expiry  = the expiry of that day's week: normally the Tuesday on/after it,
 //             or the earlier day it moved to for a holiday (then the days after
 //             it belong to the next week). If it has expired, nothing can be saved.
@@ -29,6 +32,7 @@ import { DEFAULT_CROSS_CONFIG, normalizeConfig } from './strategy/config.js';
 export const OPTIONS_ARCHIVE = {
   underlying: 'NIFTY',
   strikeStep: 50,
+  tradeBand: 500,                // save every strike within this many points of the level (hedge = sell +/- 300)
   interval: '15minute',
   fullHistoryDays: 180,          // how far back to ask Kite for a contract (it returns from listing)
   lookbackDays: 10,
@@ -39,7 +43,7 @@ export const OPTIONS_ARCHIVE = {
   graceMin: 1,
 };
 
-const LAST_RUN_KEY = 'options_archive_last_run_v4'; // renamed whenever the saving rule changes, so the new rule runs at once
+const LAST_RUN_KEY = 'options_archive_last_run_v5'; // renamed whenever the saving rule changes, so the new rule runs at once
 const IST_OFFSET_MS = 330 * 60000;
 const isoDay = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10));
 const istDay = (ms) => new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10);
@@ -49,6 +53,13 @@ const at = (day, min) => Date.parse(`${day}T00:00:00+05:30`) + min * 60000;
 /** The strike just below and just above the level (the same strike when it's exactly on one). */
 export function strikesForLevel(level, step = OPTIONS_ARCHIVE.strikeStep) {
   return { below: Math.floor(level / step) * step, above: Math.ceil(level / step) * step };
+}
+
+/** Every strike within `band` points of the level (inclusive), lowest first. */
+export function bandStrikes(level, band = OPTIONS_ARCHIVE.tradeBand, step = OPTIONS_ARCHIVE.strikeStep) {
+  const out = [];
+  for (let k = Math.ceil((level - band) / step) * step; k <= level + band; k += step) out.push(k);
+  return out;
 }
 
 /** NIFTY options from Kite's instrument list, as { token, symbol, expiry, strike, type, lotSize }. */
@@ -195,14 +206,15 @@ export function expiryForDay(day, listed, known = [], today = day) {
   return live.find((e) => e >= day) || null;
 }
 
-/** Attach the expiry and the contracts (CE and PE at the strikes below and above) to each level-day. */
+/** Attach the expiry and the contracts (CE and PE at every strike in the trade band) to each level-day. */
 export function pickContracts(rows, options, cfg = OPTIONS_ARCHIVE, { known = [], today = null } = {}) {
   const listed = [...new Set(options.map((o) => o.expiry))];
   const find = (expiry, strike, type) => options.find((o) => o.expiry === expiry && o.strike === strike && o.type === type) || null;
   return rows.map((r) => {
     const expiry = expiryForDay(r.day, listed, known, today || r.day);
     const { below, above } = strikesForLevel(r.level, cfg.strikeStep);
-    const contracts = [...new Set([below, above])].flatMap((strike) => ['CE', 'PE'].map((type) => ({ strike, type, contract: expiry ? find(expiry, strike, type) : null })));
+    const strikes = [...new Set([below, above, ...bandStrikes(r.level, cfg.tradeBand, cfg.strikeStep)])].sort((a, b) => a - b);
+    const contracts = strikes.flatMap((strike) => ['CE', 'PE'].map((type) => ({ strike, type, contract: expiry ? find(expiry, strike, type) : null })));
     return { ...r, expiry, strikeBelow: below, strikeAbove: above, contracts };
   });
 }
