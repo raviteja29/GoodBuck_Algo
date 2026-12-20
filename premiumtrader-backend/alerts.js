@@ -5,6 +5,8 @@
 //   price  GIFT NIFTY price crosses above 26500       (live LTP from Kite's WebSocket, fires on the first tick)
 //   line   GIFT NIFTY 15m HMA 50 crosses below 26500
 //   cross  GIFT NIFTY 15m HMA 50 crosses above HMA 130  (alerts saved before `watch` existed)
+//   strategy  runs a whole strategy on GIFT NIFTY 15m (strategyAlerts.js): a message to buy
+//          when it signals, another to exit. Never rings, never orders.
 //   '>'  crosses above   '<'  crosses below   '='  touches (either way)
 // Line and cross alerts are judged on completed candles only. When one fires the alert starts
 // ringing: Telegram gets it again every `repeatMin` minutes until it is turned
@@ -32,6 +34,7 @@ import { computeTrendSeries, trendWarmup, INDICATOR_TYPES } from './strategy/ind
 import { getMeta, setMeta } from './db/index.js';
 import { escapeHtml } from './telegram.js';
 import { validateExits } from './exits.js';
+import { STRATEGIES, checkDefA } from './strategyAlerts.js';
 import { vapidKeys, validSubscription, saveSubscription, removeSubscription, hasSubscription, checkOffSignature } from './push.js';
 
 export const ALERT_TIMEFRAMES = { minute: 1, '3minute': 3, '5minute': 5, '10minute': 10, '15minute': 15, '30minute': 30, '60minute': 60 };
@@ -41,7 +44,8 @@ export const GIFT_NIFTY = { kind: 'instrument', token: 291849, symbol: 'GIFTNIFT
 
 const LINE = { hma: 'HMA', sma: 'SMA' };
 const OP_WORDS = { '>': 'crosses above', '<': 'crosses below', '=': 'touches' };
-export const WATCHES = ['price', 'line', 'cross'];
+export const WATCHES = ['price', 'line', 'cross', 'strategy'];
+export const RISK_DEFAULT = 50000;
 export const ACTIONS = ['notify', 'spread'];
 const SPREAD_KINDS = ['credit', 'debit'];
 const BIAS_LIST = ['bullish', 'bearish'];
@@ -53,6 +57,7 @@ export function nseOpen(now) {
 }
 const isSpread = (c) => c?.action?.type === 'spread';
 export function actionText(c) {
+  if (c?.watch === 'strategy') return 'Notify: buy and exit';
   const a = c?.action;
   if (a?.type !== 'spread') return 'Notify';
   return `${a.bias === 'bullish' ? 'Bullish' : 'Bearish'} ${a.kind} spread · 300W · ${a.lots} lot${a.lots > 1 ? 's' : ''}`;
@@ -83,6 +88,7 @@ const lineText = (l) => `${LINE[l.type]} ${l.period}`;
 const level = (v) => (Number.isFinite(v) ? v.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '-');
 export function ruleText(c) {
   const w = watchOf(c);
+  if (w === 'strategy') return `${STRATEGIES[c.strategy] || c.strategy} · ₹${Number(c.riskBudget).toLocaleString('en-IN')} risk a trade`;
   if (w === 'price') return `Price ${OP_WORDS[c.op]} ${level(c.value)}`;
   if (w === 'line') return `${lineText(c.left)} ${OP_WORDS[c.op]} ${level(c.value)}`;
   return `${lineText(c.left)} ${OP_WORDS[c.op]} ${lineText(c.right)}`;
@@ -97,6 +103,16 @@ const timeframeText = (c) => (watchOf(c) === 'price' ? '' : ` ${tfLabel(c.timefr
 export function validateAlert(input = {}) {
   const errors = [];
   const err = (field, message) => errors.push({ field, message });
+  if (input.watch === 'strategy') {
+    // A strategy always watches GIFT NIFTY 15m and only notifies.
+    const strategy = input.strategy || 'defA80';
+    if (!STRATEGIES[strategy]) err('strategy', 'Pick a strategy');
+    const riskBudget = input.riskBudget === undefined || input.riskBudget === '' ? RISK_DEFAULT : Number(input.riskBudget);
+    if (!Number.isFinite(riskBudget) || riskBudget < 1000 || riskBudget > 1000000) err('riskBudget', 'Risk a trade must be ₹1,000 to ₹10,00,000');
+    const config = { target: { ...GIFT_NIFTY }, watch: 'strategy', strategy, timeframe: '15minute', riskBudget, repeatMin: 5, action: { type: 'notify' } };
+    const name = String(input.name || '').trim().slice(0, 80) || `GIFT NIFTY 15m: ${STRATEGIES[strategy] || 'strategy'}`;
+    return { errors, value: { name, config } };
+  }
   const t = input.target || {};
   let target = null;
   if (t.kind === 'option') {
@@ -375,7 +391,7 @@ export async function notifyChannels({ telegram = null, push = null }, telegramT
   return { sent, error };
 }
 
-export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, feed = null, log = console, onTrade = null } = {}) {
+export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push = null, feed = null, log = console, onTrade = null, requestGapMs = REQUEST_GAP_MS } = {}) {
   const nextCheck = new Map(); // alert id -> epoch ms
   let running = false;
   let timer = null;
@@ -417,6 +433,7 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
     if (!session) return fail('Waiting for Kite login', NO_LOGIN_RETRY_MS);
 
     const w = watchOf(cfg);
+    if (w === 'strategy') return checkStrategy(row, cfg, session, now, fail);
     const today = todayIST(now);
     const exp = cfg.target.expiry;
     if (exp && (exp < today || (exp === today && istMinutes(now) >= 15 * 60 + 30))) {
@@ -481,6 +498,31 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
       await deliver(id, now, 0);
     }
     return getRow(db, id);
+  }
+
+  /** A strategy trigger: run it on the newest GIFT candles; it sends its own messages. */
+  async function checkStrategy(row, cfg, session, now, fail) {
+    const today = todayIST(now);
+    const from = dayAdd(today, -25);
+    const kc = kiteFor(session.access_token);
+    const candles = async (token, { from: f = from, option = false } = {}) => {
+      await ensureCandles(db, (tok, iv, a, b) => kc.getHistoricalData(tok, iv, a, b, false, option), { token, interval: '15minute', from: f, to: today, now });
+      if (requestGapMs) await sleep(requestGapMs);
+      return completedCandles(getCandles(db, { token, interval: '15minute', from: f, to: today }), '15minute', now);
+    };
+    let r;
+    try {
+      r = await checkDefA({
+        db, row, cfg, candles, loadInstruments, now, from,
+        notify: (html, pushMsg, opts) => notify(html, pushMsg, opts),
+        logEvent: (kind, message) => logEvent(db, row.id, kind, message, now),
+      });
+    } catch (e) { return fail(`Kite: ${e.message}`); }
+    if (r.lastTs == null) return fail(r.error || 'Not ready yet', 10 * 60000);
+    const isNew = row.last_candle_ts == null || r.lastTs > row.last_candle_ts;
+    patch(db, row.id, { last_candle_ts: r.lastTs, snapshot: J(r.snapshot), error: r.error || null, checked_at: now });
+    nextCheck.set(row.id, isNew ? Math.max(now + 20000, r.lastTs + 2 * 15 * 60000 + CLOSE_GRACE_MS) : now + 2 * RETRY_MS);
+    return getRow(db, row.id);
   }
 
   async function loginNotice(now) {
@@ -583,7 +625,7 @@ export function createAlertEngine(db, { kiteFor, loadInstruments, telegram, push
       for (const row of db.prepare("SELECT id, config FROM alerts WHERE state = 'armed' ORDER BY created_at").all()) {
         if (watchOf(P(row.config)) === 'price' || (nextCheck.get(row.id) || 0) > now) continue;
         try { await check(row.id, now); } catch (e) { log.error?.(`[ALERTS] ${row.id}: ${e.message}`); nextCheck.set(row.id, now + RETRY_MS); }
-        await sleep(REQUEST_GAP_MS);
+        await sleep(requestGapMs);
       }
     } finally {
       running = false;
@@ -649,6 +691,7 @@ export function alertsRouter(db, { verifyToken, engine, telegram, telegramApi, p
   r.get('/meta', (req, res) => res.json({
     timeframes: Object.keys(ALERT_TIMEFRAMES).map((key) => ({ key, label: tfLabel(key) })),
     ops: OPS, indicators: INDICATOR_TYPES, underlyings: OPTION_UNDERLYINGS, giftNifty: GIFT_NIFTY,
+    strategies: Object.entries(STRATEGIES).map(([key, label]) => ({ key, label })), riskDefault: RISK_DEFAULT,
   }));
 
   // Before the /:id routes so '/telegram' isn't taken for an alert id.

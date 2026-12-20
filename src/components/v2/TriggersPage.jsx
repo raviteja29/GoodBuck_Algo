@@ -16,7 +16,7 @@ import '../../styles/triggers.css';
 const EMPTY = {
   name: '', target: GIFT, watch: 'price', op: '>', value: '', timeframe: '15minute',
   left: { type: 'hma', period: 50 }, right: { type: 'hma', period: 130 }, repeatMin: 5,
-  action: { type: 'notify' },
+  action: { type: 'notify' }, strategy: 'defA80', riskBudget: 50000,
 };
 const SPREAD_DEFAULT = { type: 'spread', kind: 'credit', bias: 'bullish', lots: 1, exits: [] };
 const STATE = {
@@ -32,6 +32,34 @@ const signCls = (v) => (v > 0 ? 'gb-pos' : v < 0 ? 'gb-neg' : '');
 const spreadName = (p) => (p.shortStrike
   ? (p.kind === 'debit' ? `Buy ${p.longStrike} ${p.optionType} / Sell ${p.shortStrike} ${p.optionType}` : `Sell ${p.shortStrike} ${p.optionType} / Buy ${p.longStrike} ${p.optionType}`)
   : '300W spread');
+const STRATEGY_RULES = [
+  'GIFT NIFTY 15m: HMA 50 crosses HMA 130; the first pullback to HMA 50 locks a level; buy when GIFT touches that level again in NSE hours with HMA 130 on the right side of SMA 50.',
+  'Buys the ATM CE (long) or PE (short) of the nearest expiry 1-12 days out, only if its 15m lines pass Pattern A or B (never in theta chop). GIFT stop 100-350 points.',
+  'Exit: option −50% · opposite option breaks its previous high · after +60% a close below its 15m HMA 50 · GIFT HMA 50 crosses back · expiry day 15:15.',
+  'Backtest 2024-26 at ₹50k risk: 80 trades, PF 2.35, +₹9.9L, max drawdown ₹1.8L. Alerts only: no orders are placed.',
+];
+const SIDE = { long: 'Long', short: 'Short' };
+const POS_STATUS = { open: 'Open', exiting: 'Exit at the open', closed: 'Closed' };
+
+function StrategyState({ s }) {
+  if (!s) return null;
+  const open = (s.positions || []).filter((p) => p.status !== 'closed');
+  const last = (s.positions || []).find((p) => p.status === 'closed');
+  return (
+    <>
+      <span className="gb-strat-meta">
+        GIFT {fmt(s.close)} · trend {s.trend === 'up' ? 'up' : s.trend === 'down' ? 'down' : '—'} · {when(s.ts)}
+        {s.setup && <> · {SIDE[s.setup.side]} setup since {when(s.setup.since)}{s.setup.level != null ? <>, level {fmt(s.setup.level)}</> : ', waiting for the pullback'}{s.setup.signalled ? ' (signalled)' : ''}</>}
+      </span>
+      {open.map((p) => (
+        <span key={p.id} className="gb-al-fired">{POS_STATUS[p.status]}: {p.contract} · bought ₹{fmt(p.entry)} × {p.lots} lot{p.lots > 1 ? 's' : ''} · SL ₹{fmt(p.optionStop)}</span>
+      ))}
+      {s.lastSignal?.skipped && <span className="gb-strat-meta">Last signal {when(s.lastSignal.ts)} skipped: {s.lastSignal.skipped}</span>}
+      {last && <span className="gb-strat-meta">Last closed: {last.contract} <b className={signCls(last.pnl)}>{rupees(last.pnl)}</b></span>}
+    </>
+  );
+}
+
 const actionLabel = (a) => (a?.type === 'spread' ? `${a.bias === 'bullish' ? 'Bullish' : 'Bearish'} ${a.kind} spread · 300W · ${a.lots} lot${a.lots > 1 ? 's' : ''}` : 'Notify');
 
 // ---------- live preview of the spread a trigger would place ----------
@@ -99,14 +127,17 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
   const set = (k, v) => { setA((x) => ({ ...x, [k]: v })); setErrors((e) => ({ ...e, [k]: undefined })); };
   const setAction = (patch) => setA((x) => ({ ...x, action: { ...x.action, ...patch } }));
   const w = a.watch;
-  const spread = a.action.type === 'spread';
+  const strategy = w === 'strategy';
+  const spread = !strategy && a.action.type === 'spread';
 
   const save = async () => {
     if (spread && !window.confirm(`When this triggers, a ${actionLabel(a.action)} is placed AUTOMATICALLY (buy leg first, then sell).\n\nPaper or real follows your trading setting. Save?`)) return;
     setBusy(true); setError(null);
     try {
       const action = spread ? { ...a.action, lots: Number(a.action.lots), exits: cleanExits(a.action.exits || []) } : { type: 'notify' };
-      const body = { ...a, value: a.value === '' ? '' : Number(a.value), action };
+      const body = strategy
+        ? { name: a.name, watch: 'strategy', strategy: a.strategy || 'defA80', riskBudget: a.riskBudget === '' ? '' : Number(a.riskBudget) }
+        : { ...a, value: a.value === '' ? '' : Number(a.value), action };
       const saved = a.id ? await AlertService.update(a.id, body) : await AlertService.create(body);
       onSaved(saved);
     } catch (e) {
@@ -127,10 +158,25 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
       <h2 id="tr-edit-h">{a.id ? 'Edit trigger' : 'New trigger'}</h2>
       <h3 className="gb-tr-step">1. When</h3>
       <div className="gb-rows">
-        <InstrumentSearch value={a.target} onChange={(t) => set('target', t)} error={errors['target.token'] || errors.target} hint="GIFT NIFTY, NIFTY 50, an option…" />
+        {!strategy && <InstrumentSearch value={a.target} onChange={(t) => set('target', t)} error={errors['target.token'] || errors.target} hint="GIFT NIFTY, NIFTY 50, an option…" />}
         <Row label="Watch" error={errors.watch}>
           <Segmented label="Watch" options={WATCH} value={w} onChange={(v) => set('watch', v)} />
         </Row>
+        {strategy && (
+          <>
+            <Row label="Strategy" hint="GIFT NIFTY 15m, checked as each candle closes" error={errors.strategy}>
+              <span className="gb-row-value">Definition A · 80-trade rules (naked option buy)</span>
+            </Row>
+            <Row label="Risk a trade" hint="Lots = this ÷ (max(½ GIFT stop, ½ premium) × lot size)" error={errors.riskBudget} htmlFor="tr-risk">
+              <span className="gb-al-actions">
+                <span className="gb-row-value">₹</span>
+                <input id="tr-risk" type="number" min="1000" max="1000000" step="1000" className="gb-al-value" value={a.riskBudget} onChange={(e) => set('riskBudget', e.target.value === '' ? '' : Number(e.target.value))} />
+              </span>
+            </Row>
+            <ul className="gb-muted gb-tr-pad">{STRATEGY_RULES.map((t) => <li key={t}>{t}</li>)}</ul>
+          </>
+        )}
+        {!strategy && (
         <Row label="Condition" error={condErr}>
           <span className="gb-al-cond">
             {w === 'price' && <><span className="gb-row-value">Price</span><OpSelect value={a.op} onChange={(v) => set('op', v)} />{valueInput}</>}
@@ -138,7 +184,8 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
             {w === 'cross' && <><LineInput id="tr-left" label="First" value={a.left} onChange={(v) => set('left', v)} /><OpSelect value={a.op} onChange={(v) => set('op', v)} /><LineInput id="tr-right" label="Second" value={a.right} onChange={(v) => set('right', v)} /></>}
           </span>
         </Row>
-        {w !== 'price' && (
+        )}
+        {w !== 'price' && !strategy && (
           <Row label="Candles" hint="Checked when each candle closes" htmlFor="tr-tf">
             <select id="tr-tf" value={a.timeframe} onChange={(e) => set('timeframe', e.target.value)}>
               {TIMEFRAMES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
@@ -147,8 +194,8 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
         )}
       </div>
 
-      <h3 className="gb-tr-step">2. Then</h3>
-      <div className="gb-rows">
+      {!strategy && <h3 className="gb-tr-step">2. Then</h3>}
+      {!strategy && <div className="gb-rows">
         <Row label="Action" hint={spread ? 'Placed automatically, once; the trigger then turns off' : 'Telegram and desktop pop-up, repeating until you turn it off'}>
           <Segmented label="Action" options={[['notify', 'Notify me'], ['spread', 'Place a spread']]} value={a.action.type}
             onChange={(v) => setA((x) => ({ ...x, action: v === 'spread' ? { ...SPREAD_DEFAULT, ...(x.action.type === 'spread' ? x.action : {}) } : { type: 'notify' } }))} />
@@ -166,7 +213,7 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
             </Row>
           </>
         )}
-      </div>
+      </div>}
       {spread && <SpreadPreview action={a.action} />}
 
       {spread && (
@@ -180,7 +227,7 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
       <details className="gb-details gb-al-more">
         <summary>More options</summary>
         <div className="gb-rows">
-          {!spread && (
+          {!spread && !strategy && (
             <Row label="Remind me every" hint="Keeps sending until you turn it off" htmlFor="tr-rep">
               <span className="gb-al-actions">
                 <input id="tr-rep" type="number" min="1" max="120" className="gb-al-num" value={a.repeatMin} onChange={(e) => set('repeatMin', e.target.value === '' ? '' : Number(e.target.value))} />
@@ -194,6 +241,9 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
         </div>
       </details>
 
+      {strategy ? (
+        <p className="gb-al-preview">On <b>GIFT NIFTY 15m</b>, run <b>Definition A</b> → message me to <b>buy</b> (contract, price, lots for ₹{fmt(Number(a.riskBudget) || 0)} risk, stop) and later to <b>exit</b>.</p>
+      ) : (
       <p className="gb-al-preview">
         When <b>{targetName(a.target)}</b>{' '}
         {w === 'price' && <>price {opWord} <b>{a.value === '' ? '…' : fmt(Number(a.value))}</b></>}
@@ -201,6 +251,7 @@ function TriggerEditor({ initial, onCancel, onSaved }) {
         {w === 'cross' && <>{tf} <b>{lineName(a.left)}</b> {opWord} <b>{lineName(a.right)}</b></>}
         {' → '}<b>{actionLabel(a.action)}</b>{spread ? ' (NSE hours only)' : ''}.
       </p>
+      )}
 
       {error && <div className="gb-note gb-note-error" role="alert">{error}</div>}
       <div className="gb-al-actions">
@@ -230,7 +281,8 @@ function TriggerRow({ a, onChange, onEdit, onDelete }) {
           <span className="gb-al-name">{a.name}</span>
           <span className={`gb-badge ${traded ? 'gb-badge-active' : STATE[a.state].cls}`}>{traded ? 'Triggered' : STATE[a.state].label}</span>
         </div>
-        <span className="gb-strat-meta">{a.target}{a.timeframeLabel ? ` · ${a.timeframeLabel}` : ''} · {a.rule} → <b>{actionLabel(a.action)}</b></span>
+        <span className="gb-strat-meta">{a.target}{a.timeframeLabel ? ` · ${a.timeframeLabel}` : ''} · {a.rule} → <b>{a.watch === 'strategy' ? a.actionText : actionLabel(a.action)}</b></span>
+        {a.watch === 'strategy' && a.state === 'armed' && <StrategyState s={s} />}
         {spread && a.action.exits?.length > 0 && <span className="gb-strat-meta">Exits: {a.action.exits.length} rule{a.action.exits.length > 1 ? 's' : ''}</span>}
         {a.state === 'armed' && s && a.watch === 'price' && <span className="gb-strat-meta">Live price {fmt(s.close)} · {whenSec(s.ts)}</span>}
         {a.state === 'armed' && spread && <PreviewLine action={a.action} />}
