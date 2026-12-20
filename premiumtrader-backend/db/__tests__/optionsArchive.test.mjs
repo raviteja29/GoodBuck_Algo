@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../index.js';
-import { strikesForLevel, niftyOptions, sessionDays, levelDays, pickContracts, archiveDue, runOptionsArchive, nextSessionDay } from '../../optionsArchive.js';
+import { strikesForLevel, bandStrikes, niftyOptions, sessionDays, levelDays, pickContracts, archiveDue, runOptionsArchive, nextSessionDay } from '../../optionsArchive.js';
 
 const IST = (y, m, d, hh, mm) => Date.UTC(y, m - 1, d, hh, mm) - 330 * 60000;
 
@@ -39,14 +39,23 @@ test('a level applies to every session until the next cross, even if set on an e
   assert.deepEqual(rows, ['25357.6@2026-11-18', '25219.9@2026-11-19', '25529.5@2026-11-20']);
 });
 
-test('expiry is the week (Tue 17 level traded Wed 18 → 23 Nov); CE and PE at both strikes', () => {
+test('band: every strike within 500 points of the level', () => {
+  assert.deepEqual(bandStrikes(25161.5, 500), Array.from({ length: 20 }, (_, i) => 24700 + 50 * i)); // 24700 … 25650
+  assert.deepEqual(bandStrikes(25150, 500), Array.from({ length: 21 }, (_, i) => 24650 + 50 * i)); // 24650 … 25650
+});
+
+test('expiry is the week (Tue 17 level traded Wed 18 → 23 Nov); CE and PE at every strike in the band', () => {
   const options = niftyOptions(instrumentList());
   const [r] = pickContracts([{ crossTs: 1, side: 'short', level: 25161.5, touchTs: 1, until: null, day: '2026-11-18' }], options);
   assert.equal(r.expiry, '2026-11-23');
-  assert.deepEqual(r.contracts.map((c) => `${c.strike}${c.type}`), ['25150CE', '25150PE', '25200CE', '25200PE']);
+  assert.deepEqual([r.strikeBelow, r.strikeAbove], [25150, 25200]);
+  const got = r.contracts.map((c) => `${c.strike}${c.type}`);
+  assert.equal(got.length, 40);
+  // the legs of a short near this level: sell 25250CE, hedge 25550CE, Opp 25300PE
+  for (const leg of ['25150CE', '25200PE', '25250CE', '25550CE', '25300PE', '24800PE']) assert.ok(got.includes(leg), leg);
   assert.ok(r.contracts.every((c) => c.contract && c.contract.expiry === '2026-11-23' && c.contract.strike === c.strike && c.contract.type === c.type));
   const [on] = pickContracts([{ crossTs: 1, side: 'long', level: 25150, touchTs: 1, until: null, day: '2026-11-18' }], options);
-  assert.deepEqual(on.contracts.map((c) => `${c.strike}${c.type}`), ['25150CE', '25150PE']);
+  assert.equal(on.contracts.length, 42);
 });
 
 test('a day whose weekly expiry has already gone is not mapped to the next week', () => {
@@ -65,7 +74,7 @@ test('due once per 15-minute block, a minute after the candle closes', async () 
   const { setMeta } = await import('../index.js');
   const db = openDb(':memory:');
   assert.equal(archiveDue(db, IST(2026, 11, 25, 10, 16)), true); // never run
-  setMeta(db, 'options_archive_last_run_v4', { at: IST(2026, 11, 25, 10, 16) });
+  setMeta(db, 'options_archive_last_run_v5', { at: IST(2026, 11, 25, 10, 16) });
   assert.equal(archiveDue(db, IST(2026, 11, 25, 10, 25)), false);
   assert.equal(archiveDue(db, IST(2026, 11, 25, 10, 30)), false); // the 10:15 candle is still the latest + grace
   assert.equal(archiveDue(db, IST(2026, 11, 25, 10, 31)), true);
@@ -80,7 +89,7 @@ test('a still-valid level is mapped to the next session before it opens', () => 
   assert.equal(nextSessionDay(IST(2026, 11, 25, 10, 0)), '2026-11-25');
 });
 
-test('run saves the full 15m history of the 4 level contracts, then keeps them up to date', async () => {
+test('run saves the full 15m history of the level band contracts, then keeps them up to date', async () => {
   const db = openDb(':memory:');
   // GIFT NIFTY: a slow wave so HMA 50 and HMA 130 cross
   const start = IST(2026, 7, 1, 6, 30);
@@ -111,9 +120,14 @@ test('run saves the full 15m history of the 4 level contracts, then keeps them u
   assert.ok(optionCalls.length > 0 && optionCalls.every((c) => c.interval === '15minute'));
   const levels = db.prepare('SELECT * FROM option_levels').all();
   assert.ok(levels.length > 0);
-  const allowed = new Set(levels.filter((l) => l.expiry).flatMap((l) => [`${l.expiry}:${l.strike_below}`, `${l.expiry}:${l.strike_above}`]));
+  const allowed = new Set(levels.filter((l) => l.expiry).flatMap((l) => bandStrikes(l.level).concat([l.strike_below, l.strike_above]).map((k) => `${l.expiry}:${k}`)));
   const saved = db.prepare('SELECT expiry, strike, type FROM option_contracts').all();
-  assert.ok(saved.length > 0 && saved.every((c) => allowed.has(`${c.expiry}:${c.strike}`)), 'only the strikes below/above each level');
+  assert.ok(saved.length > 0 && saved.every((c) => allowed.has(`${c.expiry}:${c.strike}`)), 'only the strikes in each level\'s band');
+  for (const l of levels.filter((x) => x.expiry)) {
+    const has = (k, t) => saved.some((c) => c.expiry === l.expiry && c.strike === k && c.type === t);
+    const near = Math.round(l.level / 50) * 50;
+    assert.ok(has(near + 300, 'CE') && has(near - 300, 'PE'), `hedge strikes saved for level ${l.level}`);
+  }
   // Full history from listing (1 Oct)
   const first = db.prepare("SELECT MIN(ts) t FROM candles WHERE interval = '15minute' AND instrument_token IN (SELECT instrument_token FROM option_contracts)").get().t;
   assert.equal(new Date(first + 330 * 60000).toISOString().slice(0, 10), '2026-10-01');
