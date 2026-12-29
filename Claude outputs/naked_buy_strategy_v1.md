@@ -136,3 +136,49 @@ Rule tested: skip an entry when both the traded option and the opposite option h
 | 3 years | 56 | +₹5.09L | **−₹5.09L** (v1 at ₹50k risk: +₹23.2L → +₹18.1L) |
 
 Verdict: not adopted. The rule helps the two weak years only slightly and costs more in the trending year. It was also found on the same 2024–26 data, so it isn't out-of-sample evidence.
+
+## Audit of the 80-trade Definition A strategy (20 Dec 2026)
+Scripts: premiumtrader-backend/scripts/audit_naked_option_def_a.py and close_gaps_waterfall.py. Both reproduce their published numbers.
+
+**v1 vs the 80-trade strategy at the same sizing:**
+
+| Sizing | 80-trade (FY24-25 / FY25-26 / FY26-27) | v1 (same years) |
+|---|---|---|
+| Their formula, max(0.5×stop, 0.5×premium) | +₹10.1L (2.75 / 5.22 / 2.10) | +₹14.9L (−0.27 / 3.98 / 11.22) |
+| Old formula, min(0.9×premium, 0.5×stop) | +₹9.3L (1.25 / 7.38 / 0.70) | +₹23.2L (−0.65 / 7.87 / 15.93) |
+
+**What holds up:**
+- No look-ahead.
+- The theta-chop skip loses on the automated signals in all 3 years: 125 signals, −₹1.48L at 1 lot.
+- The Pattern A/B gate is positive in all 3 years.
+- Restricted to nearest-expiry ATM contracts, 35 trades still have a profit factor of 3.5.
+- Results are stable for option stops from −30% to −60%.
+
+**Concerns:**
+- **"V1-A" is not v1.** It uses the first entry only and adds an HMA trail, a −50% stop and different sizing.
+- **Profit is concentrated.** The top 5 of 80 trades make ₹94k of the ₹1.08L (1 lot); the other 75 are roughly break-even.
+- **The opposite-option stop is barely used.** It is the exit on only 2 of 80 trades. The real exits are the GIFT opposite cross (52), the −50% stop (14) and the HMA trail (10).
+- **The gates were chosen on the same data.** Without them, the 310 signals have a profit factor of 0.90.
+- **Contract choice depends on which options are stored in the database.**
+  - 42 of 80 trades are not ATM.
+  - 11 of 80 are not the nearest expiry.
+  - 64 of the 388 signals have no option data, 51 of them in 2024.
+
+**Verdict:** paper-trade it as the app's automated layer, with the theta-chop skip. Don't treat it as better than v1.
+
+## Mechanical v1 vs the 80-trade strategy, same sizing (20 Dec 2026)
+Mechanical v1 takes your first fill of each v1 idea, in the same contract, with no adds and rule-based exits. Lot 65, charges ₹70 per lot plus ₹180 per trade, 148 ideas.
+
+| Sizing | Strategy | PF | Net | Max DD | FY24-25 / FY25-26 / FY26-27 |
+|---|---|---|---|---|---|
+| max(½ stop, ½ premium) | 80-trade | **2.19** | +₹10.11L | **₹1.98L** | +2.75 / +5.22 / +2.10 |
+| | Mech v1-A: GIFT stop + GIFT opposite cross | 1.12 | +₹2.56L | ₹5.44L | −2.03 / +2.63 / +1.97 |
+| | Mech v1-B: 80-trade exits | 1.39 | +₹8.37L | ₹4.27L | −0.57 / +3.47 / +5.46 |
+| | Mech v1-C: GIFT stop + 80-trade exits | 1.35 | +₹7.21L | ₹4.06L | −1.76 / +3.69 / +5.28 |
+| min(0.9 × premium, ½ stop) | 80-trade | **1.64** | +₹9.27L | **₹2.91L** | +1.25 / +7.38 / +0.70 |
+| | Mech v1-B | 1.55 | +₹16.96L | ₹5.82L | −1.25 / +6.21 / +12.00 |
+
+**Conclusion:**
+- With your discretion removed, v1 is worse than the 80-trade strategy on PF and drawdown under both sizings, and it loses in FY24-25.
+- v1's lead comes from your scale-ins and exits.
+- For automation, use the 80-trade strategy's rules.

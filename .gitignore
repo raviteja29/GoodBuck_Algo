@@ -34,3 +34,4 @@ premiumtrader-backend/data/
 
 # Backtest exports (contain Kite-derived prices; repo is public)
 *-trades.csv
+research_artifacts/scratch/user_orders/
