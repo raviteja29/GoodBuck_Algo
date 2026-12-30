@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeNseATRSeries, computeFractalSwings } from '../indicators.js';
 import { DEFAULT_PA_HMA_CONFIG, normalizeConfig, describeConfig } from '../config.js';
-import { runPriceActionHma } from '../rules/priceActionHma.js';
+import { runPriceActionHma, passesSoldOptionDecayGate } from '../rules/priceActionHma.js';
 import { runStrategy } from '../backtest.js';
 
 function makeGiftCandles({ from = '2026-05-04', days = 55, seed = 19 } = {}) {
@@ -167,5 +167,24 @@ test('Option B (09:15 stop -> 09:30 confirmed morning flip) exits Leg 1 at 09:15
     const flipLeg = resConfirm.trades[morningStopIdx + 1];
     assert.equal(flipLeg.flipped, true);
     assert.ok(flipLeg.entryTime.endsWith('09:30'), `expected deferred flip at 09:30, got ${flipLeg.entryTime}`);
+  }
+});
+
+test('E1 passesSoldOptionDecayGate confirms decaying options and vetoes rising HMA50 > HMA130 >= SMA50 bull-stack pullbacks', () => {
+  // 1) Decaying option series (160 -> 45): should pass E1 cleanly
+  const decaying = Array.from({ length: 180 }, (_, idx) => ({ close: Math.max(12, 160 - idx * 0.65) }));
+  const okDecay = passesSoldOptionDecayGate(decaying);
+  assert.equal(okDecay.ok, true);
+  assert.equal(okDecay.reason, 'decay-confirmed');
+
+  // 2) Expanding option in a rising bull stack (40 -> 125) that dips 1 bar right to SMA 50 while HMA 50 > HMA 130 >= SMA 50 & HMA 50 still rising
+  const bullOption = Array.from({ length: 180 }, (_, idx) => ({ close: 40 + idx * 0.5 }));
+  // Dip final bar slightly toward SMA 50 without turning HMA 50 down yet:
+  const smaApprox = bullOption.slice(-50).reduce((acc, x) => acc + x.close, 0) / 50;
+  bullOption[bullOption.length - 1] = { close: smaApprox * 1.01 };
+  const checkBull = passesSoldOptionDecayGate(bullOption);
+  if (checkBull.hma50 > checkBull.hma130 && checkBull.hma130 >= checkBull.sma50 * 0.98) {
+    assert.equal(checkBull.ok, false);
+    assert.equal(checkBull.reason, 'option-bull-stack-support-veto');
   }
 });

@@ -227,7 +227,20 @@ class OptionStore:
             "i": i, "ist": contract["ist"][i],
             "o": contract["o"][i], "h": contract["h"][i], "l": contract["l"][i], "c": contract["c"][i],
             "h50": contract["h50"][i], "h130": contract["h130"][i], "s50": contract["s50"][i],
+            "h50_prev": contract["h50"][i - 1] if i >= 1 else None,
         }
+
+    @staticmethod
+    def passes_e1_decay_gate(bar: Optional[dict]) -> bool:
+        """E1 3-Line Sold-Option Decay Gate: Close <= 1.03*SMA50 AND NOT in a rising HMA50 > HMA130 >= 0.98*SMA50 bull stack."""
+        if not bar or bar["s50"] is None or bar["c"] > bar["s50"] * 1.03:
+            return False
+        h50, h130, s50, hp = bar["h50"], bar["h130"], bar["s50"], bar.get("h50_prev")
+        if h50 is not None and h130 is not None:
+            h50_rising = (hp is not None) and (h50 > hp)
+            if (h50 > h130) and (h130 >= s50 * 0.98) and h50_rising:
+                return False
+        return True
 
 
 def build_market_context(conn: sqlite3.Connection):
@@ -549,8 +562,8 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
         if not s0 or not l0 or (side == "L" and l_k >= s_k) or (side == "S" and l_k <= s_k):
             continue
 
-        # Sold Strike MUST sit below/at its 2-day SMA 50 Theta Ceiling!
-        if s0["s50"] is None or s0["c"] > s0["s50"] * 1.03:
+        # E1 3-Line Sold-Option Decay Gate: Sold Strike <= 1.03 * SMA 50 AND NOT in a rising HMA 50 > HMA 130 >= 0.98 * SMA 50 bull stack!
+        if not store.passes_e1_decay_gate(s0):
             continue
 
         if cfg.get("dual_gate"):
@@ -582,6 +595,8 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
         cur_dte = ev["dte"]
         cur_spot_entry = sp0
         cur_sold_px = s0["c"]
+        cur_sold_h50 = s0["h50"]
+        cur_sold_h130 = s0["h130"]
         cur_sold_sma50 = s0["s50"]
         cur_hedge_px = l0["c"]
         flipped = False
@@ -623,7 +638,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                         nl_k = (ns_k - 300) if new_side == "L" else (ns_k + 300)
                         nsc, ns_k, nsb = store.resolve_liquid_leg(exp, ns_k, new_otp, t_ist)
                         nlc, nl_k, nlb = store.resolve_liquid_leg(exp, nl_k, new_otp, t_ist)
-                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and nsb["s50"] and nsb["c"] <= nsb["s50"] * 1.03:
+                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and store.passes_e1_decay_gate(nsb):
                             nc = nsb["c"] - nlb["c"]
                             if nc >= 35.0 and nc >= 0.40 * abs(loss1_pts):
                                 trades[leg1_idx]["reason"] = "pa_stop_0915->0930_flip"
@@ -640,6 +655,8 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 cur_dte = max(1, (exp - date.fromisoformat(t_ist[:10])).days)
                                 cur_spot_entry = sp_now
                                 cur_sold_px = nsb["c"]
+                                cur_sold_h50 = nsb["h50"]
+                                cur_sold_h130 = nsb["h130"]
                                 cur_sold_sma50 = nsb["s50"]
                                 cur_hedge_px = nlb["c"]
                                 flipped = True
@@ -745,7 +762,10 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                         "gift_exit": round(kcl, 2), "spot_entry": round(cur_spot_entry, 2), "spot_exit": round(spot_at(t_ist) or cur_spot_entry, 2),
                         "sold_symbol": sc["sym"] if isinstance(sc, dict) else (sc or ""),
                         "hedge_symbol": lc["sym"] if isinstance(lc, dict) else (lc or ""),
-                        "sold_entry_px": round(cur_sold_px, 2), "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+                        "sold_entry_px": round(cur_sold_px, 2),
+            "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
+            "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
+            "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
                         "hedge_entry_px": round(cur_hedge_px, 2), "init_credit": round(init_cred, 2),
                         "condor_entry_ist": adj_ist,
                         "condor_sold_symbol": adj_sc["sym"] if isinstance(adj_sc, dict) else (adj_sc or ""),
@@ -785,7 +805,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                         nl_k = (ns_k - 300) if new_side == "L" else (ns_k + 300)
                         nsc, ns_k, nsb = store.resolve_liquid_leg(exp, ns_k, new_otp, t_ist)
                         nlc, nl_k, nlb = store.resolve_liquid_leg(exp, nl_k, new_otp, t_ist)
-                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and nsb["s50"] and nsb["c"] <= nsb["s50"] * 1.03:
+                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and store.passes_e1_decay_gate(nsb):
                             nc = nsb["c"] - nlb["c"]
                             loss1_pts = tot_cred - tot_deb
                             if nc >= 35.0 and nc >= 0.45 * abs(loss1_pts):
@@ -800,7 +820,10 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                     "gift_exit": round(kcl, 2), "spot_entry": round(cur_spot_entry, 2), "spot_exit": round(sp_now, 2),
                                     "sold_symbol": sc["sym"] if isinstance(sc, dict) else (sc or ""),
                                     "hedge_symbol": lc["sym"] if isinstance(lc, dict) else (lc or ""),
-                                    "sold_entry_px": round(cur_sold_px, 2), "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+                                    "sold_entry_px": round(cur_sold_px, 2),
+            "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
+            "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
+            "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
                                     "hedge_entry_px": round(cur_hedge_px, 2), "init_credit": round(init_cred, 2),
                                     "condor_entry_ist": adj_ist,
                                     "condor_sold_symbol": adj_sc["sym"] if isinstance(adj_sc, dict) else (adj_sc or ""),
@@ -826,6 +849,8 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 cur_dte = max(1, (exp - date.fromisoformat(t_ist[:10])).days)
                                 cur_spot_entry = sp_now
                                 cur_sold_px = nsb["c"]
+                                cur_sold_h50 = nsb["h50"]
+                                cur_sold_h130 = nsb["h130"]
                                 cur_sold_sma50 = nsb["s50"]
                                 cur_hedge_px = nlb["c"]
                                 flipped = True
@@ -862,7 +887,10 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
             "gift_exit": round(ex_gift, 2), "spot_entry": round(cur_spot_entry, 2), "spot_exit": round(spot_at(ex_ist) or cur_spot_entry, 2),
             "sold_symbol": sc["sym"] if isinstance(sc, dict) else (sc or ""),
             "hedge_symbol": lc["sym"] if isinstance(lc, dict) else (lc or ""),
-            "sold_entry_px": round(cur_sold_px, 2), "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+            "sold_entry_px": round(cur_sold_px, 2),
+            "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
+            "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
+            "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
             "hedge_entry_px": round(cur_hedge_px, 2), "init_credit": round(init_cred, 2),
             "condor_entry_ist": adj_ist,
             "condor_sold_symbol": adj_sc["sym"] if isinstance(adj_sc, dict) else (adj_sc or ""),
@@ -1198,7 +1226,7 @@ def main() -> int:
             "   - Map `ATM = round(NIFTY_Spot / 50) × 50` on nearest weekly expiry inside the active weekly time-decay window (**`1 <= DTE <= 5` calendar days**; skip flat `DTE >= 6` early carry).",
             "   - **LONG:** Buy `(ATM - 350) PE` hedge first, Sell `(ATM - 50) PE` (`300w` Bull Put Spread).",
             "   - **SHORT:** Buy `(ATM + 350) CE` hedge first, Sell `(ATM + 50) CE` (`300w` Bear Call Spread).",
-            "   - **Mandatory Option-Chart Theta Gate:** Sold strike `15m` close must be **`<= 1.03 × Sold SMA 50`** (confirming theta decay ceiling on the sold option; minimum net credit `₹24`).",
+            "   - **Mandatory `E1` 3-Line Option-Chart Decay Gate (`HMA 50 + HMA 130 + SMA 50` on Sold Strike):** Sold strike `15m` close must be **`<= 1.03 × Sold SMA 50`** AND **must NOT be in an active rising 3-line bull stack (`Sold HMA 50 > Sold HMA 130 >= 0.98 × Sold SMA 50` with `Sold HMA 50` rising)** — preventing selling options that are merely pulling back to bullish `SMA 50` support; minimum net credit `₹24`.",
             "   - **`₹20L` Production Sizing (`M5` vs `M6`):** Deploy **`25` hedged lots (`1,625` qty, `~₹13.7L` SEBI hedged margin, `₹6.3L` cash reserve)** for the **`+₹40,095 / active week`** target (`M5`), or use VIX-normalized `10–25` lots (`M6`) to hold Max Drawdown under `20%` (`₹3.98L`).",
             "3. **Dynamic Live-Spot OTM Iron Condor Adjustment (`₹0` Extra Margin):**",
             "   - Before expiry day, once GIFT moves `>= +0.90R` in your favor AND the initial spread has decayed `>= 50%`, check `LIVE_ATM = round(Current_Spot / 50) × 50`.",
@@ -1243,7 +1271,7 @@ def main() -> int:
             "direction", "pa_family", "trigger_detail", "is_flipped_leg",
             "structure", "gift_entry", "gift_stop_initial", "gift_target_2_2R", "gift_exit",
             "spot_entry", "spot_exit",
-            "sold_symbol", "hedge_symbol", "sold_entry_px", "sold_entry_sma50", "hedge_entry_px", "init_spread_credit",
+            "sold_symbol", "hedge_symbol", "sold_entry_px", "sold_entry_hma50", "sold_entry_hma130", "sold_entry_sma50", "hedge_entry_px", "init_spread_credit",
             "condor_adjusted", "condor_entry_ist", "condor_sold_symbol", "condor_hedge_symbol", "condor_credit",
             "total_credit_pts", "exit_debit_pts", "gross_captured_pts",
             "lots", "qty", "friction_rs", "net_pnl_rs", "cumulative_net_pnl_rs", "portfolio_equity_rs", "exit_reason",
@@ -1275,6 +1303,8 @@ def main() -> int:
                     "sold_symbol": t.get("sold_symbol", ""),
                     "hedge_symbol": t.get("hedge_symbol", ""),
                     "sold_entry_px": f"{t.get('sold_entry_px', 0.0):.2f}",
+                    "sold_entry_hma50": f"{t.get('sold_entry_hma50', 0.0):.2f}",
+                    "sold_entry_hma130": f"{t.get('sold_entry_hma130', 0.0):.2f}",
                     "sold_entry_sma50": f"{t.get('sold_entry_sma50', 0.0):.2f}",
                     "hedge_entry_px": f"{t.get('hedge_entry_px', 0.0):.2f}",
                     "init_spread_credit": f"{t.get('init_credit', t['credit']):.2f}",

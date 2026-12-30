@@ -53,6 +53,45 @@ export const PA_INSTRUMENT_MODES = Object.freeze([
   'adaptive-hedged',
 ]);
 
+/**
+ * E1 3-Line Sold-Option Decay Gate (15m Sold Option Chart: HMA 50 + HMA 130 + SMA 50):
+ *  1) Sold strike close must sit <= 1.03 x Option SMA 50 (2-day theta ceiling).
+ *  2) Never sell an option whose 3 lines are stacked in an active rising uptrend
+ *     (HMA 50 > HMA 130 >= 0.98 x SMA 50 with HMA 50 rising), because a dip to SMA 50
+ *     inside an active bull stack is bullish option support rather than true decay.
+ *
+ * @param {Array<{close:number}>} optionBars  15m closed candles of the sold strike
+ * @param {number} [atIndex]                  bar index to evaluate (defaults to last bar)
+ * @returns {{ ok:boolean, close:number|null, hma50:number|null, hma130:number|null, sma50:number|null, reason:string }}
+ */
+export function passesSoldOptionDecayGate(optionBars, atIndex = optionBars?.length - 1) {
+  if (!Array.isArray(optionBars) || !optionBars.length || atIndex < 0 || atIndex >= optionBars.length) {
+    return { ok: false, close: null, hma50: null, hma130: null, sma50: null, reason: 'no-option-bars' };
+  }
+  const h50 = computeTrendSeries(optionBars, 'hma', 50);
+  const h130 = computeTrendSeries(optionBars, 'hma', 130);
+  const s50 = computeTrendSeries(optionBars, 'sma', 50);
+  const c = Number(optionBars[atIndex]?.close);
+  const sma = s50[atIndex];
+  const fast = h50[atIndex];
+  const slow = h130[atIndex];
+  if (!Number.isFinite(c) || !Number.isFinite(sma)) {
+    return { ok: false, close: Number.isFinite(c) ? c : null, hma50: fast ?? null, hma130: slow ?? null, sma50: sma ?? null, reason: 'insufficient-sma50-history' };
+  }
+  if (c > sma * 1.03) {
+    return { ok: false, close: c, hma50: fast ?? null, hma130: slow ?? null, sma50: sma, reason: 'above-option-sma50' };
+  }
+  if (Number.isFinite(fast) && Number.isFinite(slow)) {
+    const prevFast = atIndex >= 1 ? h50[atIndex - 1] : null;
+    const h50Rising = Number.isFinite(prevFast) && fast > prevFast;
+    const bullStack = fast > slow && slow >= sma * 0.98 && h50Rising;
+    if (bullStack) {
+      return { ok: false, close: c, hma50: fast, hma130: slow, sma50: sma, reason: 'option-bull-stack-support-veto' };
+    }
+  }
+  return { ok: true, close: c, hma50: fast ?? null, hma130: slow ?? null, sma50: sma, reason: 'decay-confirmed' };
+}
+
 /** Build zero-lookahead GIFT NSE-session PDH/PDL and Weekly Expiry H/M/L maps. */
 function buildHorizontalContext(bars) {
   if (!bars.length) return { pdhPdlForDay: () => null, weeklyForDay: () => null };
