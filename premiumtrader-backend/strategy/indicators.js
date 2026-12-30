@@ -166,3 +166,73 @@ export function getHmaState(series, index, levels) {
   };
 }
 
+const IST_OFFSET_MS = 330 * 60000;
+const DAY_MS = 86400000;
+const istMinuteOfDay = (tsMs) => Math.floor((((tsMs + IST_OFFSET_MS) % DAY_MS) + DAY_MS) % DAY_MS / 60000);
+
+/**
+ * Average True Range computed strictly over NSE-session bars (09:15–15:15 IST start)
+ * when `nseOnly` is true, so quiet 06:30–09:00 Asian pre-open GIFT NIFTY candles
+ * never shrink morning volatility thresholds by 3x. Falls back to all bars if a
+ * series has no bars inside 09:15–15:15.
+ *
+ * Each candle must have { high, low, close } and either numeric `ts` (epoch ms) or `time`.
+ */
+export function computeNseATRSeries(candles, period = 14, { nseOnly = true } = {}) {
+  const out = new Array(candles.length).fill(null);
+  if (!candles.length || period < 1) return out;
+  const toMs = (c) => (Number.isFinite(c.ts) ? c.ts : typeof c.time === 'number' ? c.time : Date.parse(c.time));
+  const inNseWindow = (c) => {
+    if (!nseOnly) return true;
+    const ms = toMs(c);
+    if (!Number.isFinite(ms)) return true;
+    const m = istMinuteOfDay(ms);
+    return m >= 9 * 60 + 15 && m <= 15 * 60 + 15;
+  };
+  const anyNse = nseOnly && candles.some(inNseWindow);
+  const trs = [];
+  let prevClose = null;
+  let windowSum = 0;
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    if (!anyNse || inNseWindow(c)) {
+      const hl = c.high - c.low;
+      const tr = prevClose == null ? hl : Math.max(hl, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
+      trs.push(tr);
+      windowSum += tr;
+      if (trs.length > period) windowSum -= trs[trs.length - period - 1];
+      prevClose = c.close;
+    }
+    if (trs.length >= period) out[i] = windowSum / period;
+  }
+  return out;
+}
+
+/**
+ * Zero-lookahead fractal swing highs and swing lows.
+ *
+ * A pivot at bar `p` (strictly higher than `leftRight` bars to the left and >= `leftRight`
+ * bars to the right for a high; mirror for a low) is ONLY recorded as confirmed at bar
+ * `p + leftRight`, so neither backtests nor live runners can ever peek into the future.
+ *
+ * Returns `{ confirmedHighAt, confirmedLowAt }`, each a Map<confirmIndex, { pivotIndex, price }>.
+ */
+export function computeFractalSwings(candles, leftRight = 3) {
+  const confirmedHighAt = new Map();
+  const confirmedLowAt = new Map();
+  const lr = Math.max(1, Math.floor(leftRight));
+  for (let p = lr; p + lr < candles.length; p += 1) {
+    const hp = candles[p].high;
+    const lp = candles[p].low;
+    let isHi = Number.isFinite(hp);
+    let isLo = Number.isFinite(lp);
+    for (let k = 1; k <= lr && (isHi || isLo); k += 1) {
+      if (isHi && !(hp > candles[p - k].high && hp >= candles[p + k].high)) isHi = false;
+      if (isLo && !(lp < candles[p - k].low && lp <= candles[p + k].low)) isLo = false;
+    }
+    if (isHi) confirmedHighAt.set(p + lr, { pivotIndex: p, price: hp });
+    if (isLo) confirmedLowAt.set(p + lr, { pivotIndex: p, price: lp });
+  }
+  return { confirmedHighAt, confirmedLowAt };
+}
+

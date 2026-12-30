@@ -247,7 +247,15 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
   }
 
   const setupsByLevel = LEVEL_ORDER.flatMap((lvl) => meta.setups.filter((s) => s.key.startsWith(`${lvl}-`)));
-  const isLevel = config.type !== 'hma-cross-pullback';
+  const isPa = config.type === 'price-action-hma';
+  const isCross = config.type === 'hma-cross-pullback';
+  const isLevel = !isCross && !isPa;
+  const togglePaSetup = (key, on) => {
+    const cur = config.paSetups || [];
+    const next = on ? [...cur, key] : cur.filter((k) => k !== key);
+    const catalog = meta.paSetups || [];
+    update('paSetups', catalog.length ? catalog.map((s) => s.key).filter((k) => next.includes(k)) : next);
+  };
   const typeInfo = (meta.types || []).find((t) => t.key === config.type);
   const changeType = (type) => {
     if (type === config.type) return;
@@ -255,7 +263,7 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
     setErrors({});
   };
 
-  const ownShort = !isLevel && !!config.short;
+  const ownShort = isCross && !!config.short;
   const sideTag = (side) => (ownShort ? ` · ${side}` : '');
   const num = (v) => (v === '' ? '' : Number(v));
   // Rows shared by the long (shared) settings and the short side's own settings; `base` is '' or 'short.'.
@@ -342,7 +350,7 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
   });
   const ma = `${(config.overlay?.type || 'sma').toUpperCase()} ${config.overlay?.period || 50}`;
   const shortTrend = (ownShort ? config.short.trend : config.trend) || {};
-  const skipShortRow = !isLevel && (
+  const skipShortRow = isCross && (
     <SwitchRow
       id="sb-skip-short-between"
       label={`Skip Short when ${ma} is between lines`}
@@ -403,7 +411,7 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
             </div>
           </section>
 
-          {!isLevel && (
+          {isCross && (
           <section className="gb-form-group">
             <h2>Long &amp; short</h2>
             <div className="gb-rows">
@@ -456,7 +464,67 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
             <p>{isLevel ? 'HMA reacts faster; SMA is smoother. Otherwise the touch is taken short.' : 'HMA reacts faster; SMA is smoother. The fast line crossing the slow one starts a setup.'}</p>
           </section>
 
-          {!isLevel && (
+          {isPa && (
+          <section className="gb-form-group">
+            <h2>Price-Action setup families</h2>
+            <div className="gb-rows">
+              <SwitchRow id="sb-pa-long" label="Trade bullish setups" checked={trade.long !== false} onChange={(v) => update('trade', { ...trade, long: v })} />
+              <SwitchRow id="sb-pa-short" label="Trade bearish setups" checked={trade.short !== false} onChange={(v) => update('trade', { ...trade, short: v })} />
+              {(meta.paSetups || []).map((s) => (
+                <SwitchRow
+                  key={s.key}
+                  id={`sb-pasetup-${s.key}`}
+                  label={s.name}
+                  checked={(config.paSetups || []).includes(s.key)}
+                  onChange={(on) => togglePaSetup(s.key, on)}
+                />
+              ))}
+            </div>
+            {errors.paSetups && <p className="gb-row-error" role="alert">{errors.paSetups}</p>}
+            {errors.trade && <p className="gb-row-error" role="alert">{errors.trade}</p>}
+          </section>
+          )}
+
+          {isPa && (
+          <section className="gb-form-group">
+            <h2>4 Price-Action pillars &amp; guards</h2>
+            <div className="gb-rows">
+              <SwitchRow
+                id="sb-pa-chop"
+                label="Dead-chop squeeze filter"
+                hint="Skips trend pullbacks when HMA 50, HMA 130 and SMA 50 compress inside 0.25 × NSE ATR with flat slope"
+                checked={config.pillars?.chopFilter !== false}
+                onChange={(v) => update('pillars.chopFilter', v)}
+              />
+              <SwitchRow
+                id="sb-pa-knife"
+                label="Counter-marubozu knife veto"
+                hint="Blocks stepping in front of > 1.1 × NSE ATR waterfalls closing in the extreme 25% of the bar"
+                checked={config.pillars?.knifeVeto !== false}
+                onChange={(v) => update('pillars.knifeVeto', v)}
+              />
+              <SwitchRow
+                id="sb-pa-room"
+                label="Weekly room-to-run guard (≥ 0.85R)"
+                hint="Vetoes buying into an unbroken Weekly High or shorting into an unbroken Weekly Low closer than 0.85R"
+                checked={config.pillars?.roomToRunGuard !== false}
+                onChange={(v) => update('pillars.roomToRunGuard', v)}
+              />
+              <SwitchRow
+                id="sb-pa-climax"
+                label="ATR climax stretch cap"
+                hint="Skips chasing blow-off moves stretched > 2.8 × NSE ATR from SMA 50 fair value"
+                checked={config.pillars?.climaxCap !== false}
+                onChange={(v) => update('pillars.climaxCap', v)}
+              />
+              <Row label="Fractal swing window" hint="Confirmed left/right bars for zero-lookahead Swing BOS & sweep pivots" error={errors.fractalBars} htmlFor="sb-pa-fractal">
+                <input id="sb-pa-fractal" type="number" min="2" max="10" step="1" value={config.fractalBars ?? 3} onChange={(e) => update('fractalBars', num(e.target.value))} />
+              </Row>
+            </div>
+          </section>
+          )}
+
+          {isCross && (
           <section className="gb-form-group">
             <h2>Entries{sideTag('long')}</h2>
             <div className="gb-rows">
@@ -478,7 +546,57 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
           </section>
           )}
 
-          {!isLevel && (
+          {isPa && (
+          <section className="gb-form-group">
+            <h2>Session &amp; exits</h2>
+            <div className="gb-rows">
+              <Row label="Stop loss"><span className="gb-row-value">Local Price-Action swing + 0.18 × NSE ATR</span></Row>
+              <Row label="Target (R multiple)" error={errors['exits.targetR']} htmlFor="sb-pa-targetr">
+                <span className="gb-trend-line">
+                  <input id="sb-pa-targetr" type="number" min="0.5" max="20" step="0.2" value={config.exits?.targetR ?? 2.2} onChange={(e) => update('exits.targetR', num(e.target.value))} />
+                  <span className="gb-row-value">× risk</span>
+                </span>
+              </Row>
+              <SwitchRow
+                id="sb-pa-trail"
+                label="Trail on HMA 50 close after +1.25R"
+                hint="Locks trend runners once price moves +1.25R in favor and later closes back across HMA 50"
+                checked={config.exits?.trailAtTarget !== false}
+                onChange={(v) => update('exits.trailAtTarget', v)}
+              />
+              <SwitchRow
+                id="sb-pa-flip"
+                label="Guarded Close & Flip on trend reversal"
+                hint="When a mid-session (09:30–14:45 IST, DTE ≥ 1) structural stop coincides with an HMA 50 + SMA 50 trend flip, closes the dead spread and flips once into the new trend (0.70× anti-whipsaw leash)"
+                checked={config.exits?.afterStop === 'flip'}
+                onChange={(v) => update('exits.afterStop', v ? 'flip' : 'exit')}
+              />
+              <Row label="Holding" error={errors.holding}>
+                <div role="radiogroup" aria-label="Holding" className="gb-segmented">
+                  {(meta.holdingModes || ['overnight', 'intraday', 'expiry']).map((h) => (
+                    <button key={h} type="button" role="radio" aria-checked={config.holding === h} onClick={() => update('holding', h)}>
+                      {h === 'overnight' ? 'Overnight' : h === 'intraday' ? 'Intraday' : 'Expiry'}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row label="New entries from" error={errors['session.start']} htmlFor="sb-pa-start">
+                <input id="sb-pa-start" type="time" value={config.session.start} onChange={(e) => update('session.start', e.target.value)} />
+              </Row>
+              <Row label="New-entry cutoff" hint="Stops opening new option spreads in the final 30–45 mins before NSE close" error={errors['session.entryCutoff']} htmlFor="sb-pa-cutoff">
+                <input id="sb-pa-cutoff" type="time" value={config.session.entryCutoff || '14:45'} onChange={(e) => update('session.entryCutoff', e.target.value)} />
+              </Row>
+              <Row label="Session end" error={errors['session.end']} htmlFor="sb-pa-end">
+                <input id="sb-pa-end" type="time" value={config.session.end} onChange={(e) => update('session.end', e.target.value)} />
+              </Row>
+              <Row label="Exit time (intraday / expiry)" error={errors['session.exitTime']} htmlFor="sb-pa-exit">
+                <input id="sb-pa-exit" type="time" value={config.session.exitTime} onChange={(e) => update('session.exitTime', e.target.value)} />
+              </Row>
+            </div>
+          </section>
+          )}
+
+          {isCross && (
           <section className="gb-form-group">
             <h2>Exits{sideTag('long')}</h2>
             <div className="gb-rows">
@@ -613,7 +731,51 @@ const StrategyBuilder = ({ strategyId, onBack, onSaved, onBacktest }) => {
                 <input id="sb-lotsize" type="number" min="1" step="1" value={config.risk.lotSize} onChange={(e) => update('risk.lotSize', e.target.value === '' ? '' : Number(e.target.value))} />
               </Row>
               {!isLevel && stopLimitRows('')}
-              {!isLevel && (
+              {isPa && (
+                <>
+                  <Row label="Execute on" error={errors.execution}>
+                    <div role="radiogroup" aria-label="Execute on" className="gb-segmented">
+                      {[
+                        ['signal', `Same (${config.instrument.symbol || 'Signal'})`],
+                        ['nifty50', 'NIFTY 50 Spot Strikes'],
+                      ].map(([m, lbl]) => (
+                        <button key={m} type="button" role="radio" aria-checked={(config.execution || 'nifty50') === m} onClick={() => update('execution', m)}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+                  <Row
+                    label="Weekly spread & adjustment mode"
+                    hint="Condor-Adjusted adds the opposing 300w credit wing on +0.85R favorable moves; Iron Fly Defend converts challenged (-0.55R) spreads into an Iron Fly"
+                    error={errors.instrumentMode}
+                  >
+                    <div role="radiogroup" aria-label="Weekly spread mode" className="gb-segmented">
+                      {[
+                        ['condor-adjusted', 'Spread + Condor'],
+                        ['ironfly-defend', 'Spread + Iron Fly'],
+                        ['credit-spread', '300w Credit Spread'],
+                        ['adaptive-hedged', 'Adaptive DTE'],
+                        ['index', 'Index'],
+                      ].map(([m, lbl]) => (
+                        <button key={m} type="button" role="radio" aria-checked={(config.instrumentMode || 'condor-adjusted') === m} onClick={() => update('instrumentMode', m)}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+                  <Row label="Max DTE for spread entry" hint="Enters only inside the steep weekly theta-decay curve (1–5 calendar DTE skips flat early-week carry)" error={errors.maxDte} htmlFor="sb-pa-maxdte">
+                    <input id="sb-pa-maxdte" type="number" min="1" max="14" step="1" value={config.maxDte ?? 5} onChange={(e) => update('maxDte', num(e.target.value))} />
+                  </Row>
+                  <Row label="Spread wing width" hint="Distance from short strike to protective OTM hedge wing (300 pts recommended)" error={errors['spread.width']} htmlFor="sb-pa-width">
+                    <input id="sb-pa-width" type="number" min="50" max="1000" step="50" value={config.spread?.width ?? 300} onChange={(e) => update('spread.width', num(e.target.value))} />
+                  </Row>
+                  <Row label="Base spread credit" hint="Reference credit per 300w spread (pts)" error={errors['spread.credit']} htmlFor="sb-pa-credit">
+                    <input id="sb-pa-credit" type="number" min="5" max="500" step="5" value={config.spread?.credit ?? 85} onChange={(e) => update('spread.credit', num(e.target.value))} />
+                  </Row>
+                </>
+              )}
+              {isCross && (
                 <>
                   <Row
                     label="Execute on"

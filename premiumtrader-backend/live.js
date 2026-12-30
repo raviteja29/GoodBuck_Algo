@@ -19,6 +19,7 @@
 // candles on each run, so a restart or a deploy loses nothing.
 
 import { runCrossPullback } from './strategy/rules/crossPullback.js';
+import { runPriceActionHma } from './strategy/rules/priceActionHma.js';
 import { liveLineAt, liveMeetingPrice } from './strategy/indicators.js';
 import { sideConfig } from './strategy/config.js';
 import express from 'express';
@@ -40,7 +41,7 @@ const NO_LOGIN_MS = 60000;
 const NOTIFY_WINDOW_MS = 30 * 60000; // older events (catch-up after downtime) are saved but not sent
 const EXTRA_DAYS = 45;           // history before the warmup, so the previous cross (the stop) is known
 const BASELINE_KEY = 'live_baseline';
-export const LIVE_TYPES = ['hma-cross-pullback'];
+export const LIVE_TYPES = ['hma-cross-pullback', 'price-action-hma'];
 export const GIFT_TOKEN = 291849;
 const QUOTE_BAR_MS = 15 * 60000;
 
@@ -70,6 +71,39 @@ export const inHours = (config, ts) => {
  */
 export function evaluate({ candles, config, from, to }) {
   const barMs = tfMinutes(config.timeframe) * 60000;
+  if (config.type === 'price-action-hma') {
+    const { trades, bars } = runPriceActionHma({ candles, from, to, config });
+    const lastBar = bars.at(-1);
+    if (!lastBar) return { events: [], state: { phase: 'no-data' }, watch: [], lastBarTs: null };
+    const events = [];
+    for (const t of trades) {
+      events.push({ key: `entry:${t.side}:${t.entryTs}`, kind: 'entry', side: t.side, barTs: t.entryTs, trade: t });
+      if (t.exitReason !== 'end of test') {
+        events.push({ key: `exit:${t.side}:${t.entryTs}`, kind: 'exit', side: t.side, barTs: t.exitTs, trade: t });
+      }
+    }
+    const open = trades.filter((t) => t.exitReason === 'end of test');
+    const watch = [];
+    for (const t of open) {
+      const against = t.side === 'short' ? 'up' : 'down';
+      const towards = t.side === 'short' ? 'down' : 'up';
+      if (Number.isFinite(t.stop)) watch.push({ kind: 'stop', side: t.side, price: t.stop, dir: against, entryTs: t.entryTs });
+      if (Number.isFinite(t.target)) watch.push({ kind: 'target', side: t.side, price: t.target, dir: towards, entryTs: t.entryTs });
+    }
+    return {
+      events,
+      state: {
+        phase: open.length ? 'in-trade' : 'scanning-pa',
+        lastClose: lastBar.close,
+        open: open.map((t) => ({ side: t.side, entryTs: t.entryTs, entry: t.entryPrice, stop: t.stop, target: Number.isFinite(t.target) ? t.target : null, points: t.points, setupName: t.setupName, spreadLegs: t.spreadLegs, flipped: !!t.flipped })),
+        pending: null,
+        armed: null,
+      },
+      watch,
+      lastBarTs: lastBar.ts,
+      formingTs: lastBar.ts + barMs,
+    };
+  }
   const { trades, setups, series, bars } = runCrossPullback({ candles, from, to, config });
   const lastBar = bars.at(-1);
   if (!lastBar) return { events: [], state: { phase: 'no-data' }, watch: [], lastBarTs: null };
@@ -153,8 +187,9 @@ export function eventMessage(strategy, ev, { barMs }) {
   const t = ev.trade;
   if (ev.kind === 'entry') {
     const tgt = Number.isFinite(t.target) ? ` · Target ${num(t.target)}` : '';
-    const text = `${SIDE[t.side]} entered at ${num(t.entryPrice)} (${t.setupName}) · SL ${num(t.stop)}${tgt}. Confirmed at candle close ${closeAt} IST.`;
-    return { title: `${strategy.name}: ${t.side} entered`, text, html: head(strategy, `✅ <b>${SIDE[t.side]} entered</b> · ${escapeHtml(sym)} ${num(t.entryPrice)}\n${escapeHtml(t.setupName)} · SL ${num(t.stop)}${tgt}\nConfirmed at candle close ${closeAt} IST`) };
+    const legs = t.spreadLegs && c.instrumentMode !== 'index' ? ` · ${t.spreadLegs}` : '';
+    const text = `${SIDE[t.side]} entered at ${num(t.entryPrice)} (${t.setupName}) · SL ${num(t.stop)}${tgt}${legs}. Confirmed at candle close ${closeAt} IST.`;
+    return { title: `${strategy.name}: ${t.side} entered`, text, html: head(strategy, `✅ <b>${SIDE[t.side]} entered</b> · ${escapeHtml(sym)} ${num(t.entryPrice)}\n${escapeHtml(t.setupName)} · SL ${num(t.stop)}${tgt}${legs ? `\n<b>${escapeHtml(t.spreadLegs)}</b>` : ''}\nConfirmed at candle close ${closeAt} IST`) };
   }
   const pts = t.rawPoints;
   const sign = pts > 0 ? '+' : '';
@@ -266,7 +301,7 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
       try {
         const r = evaluate({ candles, config: s.config, from: loadFrom, to: today });
         const base = baselineFor(s, r.lastBarTs);
-        const fresh = r.events.filter((e) => e.barTs > base).sort((a, b) => a.barTs - b.barTs);
+        const fresh = r.events.filter((e) => e.barTs > base).sort((a, b) => a.barTs - b.barTs || (a.kind === 'exit' ? -1 : 1));
         for (const ev of fresh) {
           const stage = ev.kind === 'exit' ? 'exit' : 'confirmed';
           const t = ev.trade;

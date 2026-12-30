@@ -15,6 +15,7 @@ import {
 } from './session.js';
 import { DEFAULT_CONFIG, INDICATOR_LABEL, toMinutes, sideConfig } from './config.js';
 import { runCrossPullback } from './rules/crossPullback.js';
+import { runPriceActionHma } from './rules/priceActionHma.js';
 
 // Windows are built from local calendar dates (buildWeeklyWindows), so key them
 // with toInputDate - the same convention the browser backtest used. Converting
@@ -153,6 +154,9 @@ export function runStrategy({ candles, from, to, config, executionCandles = null
   if (config.type === 'hma-cross-pullback') {
     const { trades, setups } = runCrossPullback({ candles, from, to, config });
     result = { trades, summary: buildSummary(trades), metrics: buildMetrics(trades), skipped: [], setups };
+  } else if (config.type === 'price-action-hma') {
+    const { trades, setups } = runPriceActionHma({ candles, from, to, config });
+    result = { trades, summary: buildSummary(trades), metrics: buildMetrics(trades), skipped: [], setups };
   } else {
     result = runBacktest({ candles, from, to, config });
   }
@@ -161,7 +165,7 @@ export function runStrategy({ candles, from, to, config, executionCandles = null
     annotateWithOverlay(result.trades, candles, config.overlay, trendFor);
     result.overlaySummary = buildOverlaySummary(result.trades, config.overlay, trendFor);
   }
-  if (config.type === 'hma-cross-pullback' && config.execution === 'nifty50' && executionCandles?.length) {
+  if ((config.type === 'hma-cross-pullback' || config.type === 'price-action-hma') && config.execution === 'nifty50' && executionCandles?.length) {
     result.trades = mapTradesToExecution(result.trades, executionCandles, config);
     result.summary = buildSummary(result.trades);
     result.metrics = buildMetrics(result.trades);
@@ -208,6 +212,30 @@ function mapTradesToExecution(trades, executionCandles, config) {
       ? Math.min(w, Math.max(0, outPx - shortStrike))
       : Math.min(w, Math.max(0, shortStrike - outPx));
     const spreadPoints = r2(cr - intr);
+    const isPa = t.setupKey?.startsWith('pa-');
+    if (isPa) {
+      const atm = Math.round(inPx / 50) * 50;
+      const isNeutral = t.paDirection === 'neutral';
+      const pShort = isNeutral ? atm - 50 : (t.side === 'short' ? atm + 50 : atm - 50);
+      const pLong = isNeutral ? atm + 50 + w : (t.side === 'short' ? pShort + w : pShort - w);
+      const paLegs = isNeutral
+        ? `Sell ${atm - 50} PE / Buy ${atm - 50 - w} PE + Sell ${atm + 50} CE / Buy ${atm + 50 + w} CE`
+        : `Sell ${pShort} ${optionType} / Buy ${pLong} ${optionType}${t.adjusted ? (t.adjustmentKind === 'iron-fly' ? ` + Iron Fly Sell ${atm} ${t.side === 'short' ? 'PE' : 'CE'}` : ` + Condor Wing`) : ''}`;
+      const finalPts = t.instrumentUsed === 'Index / Futures' ? rawPoints : t.spreadPoints;
+      out.push({
+        ...t,
+        entryPrice: inPx,
+        exitPrice: outPx,
+        shortStrike: pShort,
+        longStrike: pLong,
+        spreadLegs: paLegs,
+        rawPoints,
+        points: r2(finalPts * (t.sizeMult ?? 1)),
+        result: finalPts > 0 ? 'win' : finalPts < 0 ? 'loss' : 'flat',
+        executionSymbol: 'NIFTY 50',
+      });
+      continue;
+    }
     const basePoints = t.instrumentUsed === 'Credit Spread' ? spreadPoints : rawPoints;
     const points = r2(basePoints * (t.sizeMult ?? 1));
     out.push({

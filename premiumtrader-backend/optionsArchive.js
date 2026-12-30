@@ -291,6 +291,20 @@ export async function runOptionsArchive(db, fetchHistorical, instruments, { now 
     }
   }
   const live = new Map(options.map((o) => [o.token, o]));
+  // When an active Price-Action HMA strategy is running, also archive current-week Spot/GIFT +/- 500pt band
+  const hasActivePa = !!db.prepare("SELECT 1 FROM strategies WHERE status = 'active' AND config LIKE '%\"price-action-hma\"%' LIMIT 1").get();
+  const latestClose = hasActivePa ? result.bars.at(-1)?.close : null;
+  if (Number.isFinite(latestClose)) {
+    const activeExp = expiryForDay(nextSession, listed, known, today);
+    if (activeExp) {
+      for (const strike of bandStrikes(latestClose, cfg.tradeBand, cfg.strikeStep)) {
+        for (const type of ['CE', 'PE']) {
+          const c = options.find((o) => o.expiry === activeExp && o.strike === strike && o.type === type);
+          if (c) wanted.set(c.token, c);
+        }
+      }
+    }
+  }
   const earlier = db.prepare(`SELECT DISTINCT oc.instrument_token AS token FROM option_contracts oc
     JOIN candle_days d ON d.instrument_token = oc.instrument_token AND d.interval = ?
     WHERE oc.underlying = ? AND oc.expiry >= ?`).all(cfg.interval, cfg.underlying, today);

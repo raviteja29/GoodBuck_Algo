@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const { KiteTicker } = require('kiteconnect');
 import { openDb, schemaVersion, DEFAULT_DB_PATH } from './db/index.js';
 import { saveKiteSession, loadKiteSession, clearKiteSession, publicSessionInfo } from './kiteSession.js';
-import { strategiesRouter, seedDefaultStrategy, seedCrossPullbackStrategies, seedRedCandleStrategy } from './strategies.js';
+import { strategiesRouter, seedDefaultStrategy, seedCrossPullbackStrategies, seedRedCandleStrategy, seedPriceActionStrategy } from './strategies.js';
 import { backtestsRouter } from './backtests.js';
 import { runOptionsArchive, archiveDue, archiveStatus } from './optionsArchive.js';
 import { optionsRouter } from './options.js';
@@ -97,6 +97,7 @@ const seeded = seedDefaultStrategy(db);
 if (seeded) console.log(`[STRATEGIES] Saved the default strategy "${seeded.name}"`);
 for (const s of seedCrossPullbackStrategies(db)) console.log(`[STRATEGIES] Saved "${s.name}"`);
 for (const s of seedRedCandleStrategy(db)) console.log(`[STRATEGIES] Saved "${s.name}"`);
+for (const s of seedPriceActionStrategy(db)) console.log(`[STRATEGIES] Saved "${s.name}"`);
 
 // In-memory instrument cache (15 min TTL)
 // Instrument cache + performance instrumentation

@@ -1,0 +1,794 @@
+/**
+ * Standalone Balanced Price-Action + (HMA 50 / HMA 130 / SMA 50) Strategy Engine.
+ *
+ * Unlike Cross Pullback / Definition A (which wait for rare HMA 50 x 130 crossover
+ * events), Price Action continuously generates setups during active NSE trading hours
+ * (default 09:30–14:45 IST), using (HMA 50, HMA 130, SMA 50) as the Trend Compass,
+ * Dynamic Value Ribbon, and Dead-Chop Squeeze Detector:
+ *
+ *  1. Trend Value Pullbacks ('trend-pullback'):
+ *     Shallow pullback to the HMA 50 momentum rail OR deeper pullback into the
+ *     HMA 130 / SMA 50 fair-value pocket, triggered on a closed 15m Level-2
+ *     wick-rejection or 2-bar pause-and-reclaim candle (counter-marubozu knives vetoed).
+ *  2. Compression BOS Breakouts ('bos-breakout'):
+ *     6-bar tight compression breaking cleanly through a confirmed 3-bar fractal
+ *     Swing High/Low or prior NSE-session PDH/PDL with MA slope confirmation.
+ *  3. Wyckoff Horizontal Liquidity Sweeps ('liquidity-sweep'):
+ *     Price holds near/above a horizontal pool (PDL/PDH, Weekly H/M/L, or Fractal
+ *     Swing), pokes past it to sweep resting stops, and closes back inside structure
+ *     aligned with HMA 50.
+ *  4. Optional Dual-Theta-Chop Iron Condor ('chop-condor'):
+ *     When all 3 MAs compress tightly (< 0.35 x NSE_ATR14) with flat slope and no
+ *     directional trade is open, deploys a hedged 300w Iron Condor harvesting two-sided
+ *     time decay with a strict Price-Action breakout stop.
+ *
+ * Supports Index points, 300w Hedged Credit Spreads, Favorable Iron Condor Booster
+ * adjustments, Defensive Iron Fly conversions, and Regime/DTE-Adaptive Hedged spreads.
+ */
+
+import { computeTrendSeries, computeNseATRSeries, computeFractalSwings } from '../indicators.js';
+import { normalizeCandle, parseCandleTime, formatCandleTimestamp } from '../session.js';
+import { expiryDates } from '../../expiries.js';
+
+const IST_MS = 330 * 60000;
+const DAY_MS = 86400000;
+const isoDate = (d) => d.toISOString().slice(0, 10);
+const istDate = (ms) => isoDate(new Date(ms + IST_MS));
+const istMinutes = (ms) => Math.floor((((ms + IST_MS) % DAY_MS) + DAY_MS) % DAY_MS / 60000);
+const toMinutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+const round2 = (v) => Math.round(v * 100) / 100;
+
+export const PA_SETUP_CATALOGUE = Object.freeze([
+  { key: 'trend-pullback', name: 'Trend Value Pullback (HMA 50 & HMA130/SMA50 Pocket)', side: 'both' },
+  { key: 'bos-breakout', name: 'Compression Swing / PDH-PDL BOS Breakout', side: 'both' },
+  { key: 'liquidity-sweep', name: 'Wyckoff Horizontal Liquidity Sweep & Reclaim', side: 'both' },
+  { key: 'chop-condor', name: 'Dual-Theta-Chop Hedged Iron Condor', side: 'neutral' },
+]);
+
+export const PA_INSTRUMENT_MODES = Object.freeze([
+  'index',
+  'credit-spread',
+  'condor-adjusted',
+  'ironfly-defend',
+  'adaptive-hedged',
+]);
+
+/** Build zero-lookahead GIFT NSE-session PDH/PDL and Weekly Expiry H/M/L maps. */
+function buildHorizontalContext(bars) {
+  if (!bars.length) return { pdhPdlForDay: () => null, weeklyForDay: () => null };
+  const firstDay = istDate(bars[0].ts);
+  const lastDay = isoDate(new Date(bars.at(-1).ts + 21 * DAY_MS));
+  const expiries = expiryDates(firstDay, lastDay);
+
+  const nseDayHL = new Map();
+  const allDayHL = new Map();
+  for (const b of bars) {
+    const d = istDate(b.ts);
+    const mins = istMinutes(b.ts);
+    const curAll = allDayHL.get(d);
+    if (!curAll) allDayHL.set(d, { high: b.high, low: b.low });
+    else { curAll.high = Math.max(curAll.high, b.high); curAll.low = Math.min(curAll.low, b.low); }
+
+    if (mins >= 9 * 60 + 15 && mins <= 15 * 60 + 15) {
+      const curNse = nseDayHL.get(d);
+      if (!curNse) nseDayHL.set(d, { high: b.high, low: b.low });
+      else { curNse.high = Math.max(curNse.high, b.high); curNse.low = Math.min(curNse.low, b.low); }
+    }
+  }
+
+  const nseDays = [...nseDayHL.keys()].sort();
+  const pdhPdlMap = new Map();
+  for (let k = 1; k < nseDays.length; k += 1) {
+    pdhPdlMap.set(nseDays[k], nseDayHL.get(nseDays[k - 1]));
+  }
+
+  const allDays = [...allDayHL.keys()].sort();
+  const wkCache = new Map();
+  const weeklyForDay = (day) => {
+    if (wkCache.has(day)) return wkCache.get(day);
+    // Use last completed weekly expiry strictly before `day` for Weekly H/M/L,
+    // and nearest expiry >= `day` (or next week if DTE === 0) for option DTE & settlement.
+    const prevExps = expiries.filter((e) => e < day);
+    const nextExp = expiries.find((e) => e > day) || expiries.find((e) => e === day) || null;
+    const dte = nextExp ? Math.max(0, Math.round((Date.parse(`${nextExp}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / DAY_MS)) : 4;
+    const expEndTs = nextExp ? Date.parse(`${nextExp}T15:15:00+05:30`) : null;
+    let H = null, M = null, L = null;
+    if (prevExps.length >= 2) {
+      const fromE = prevExps.at(-2);
+      const toE = prevExps.at(-1);
+      const span = allDays.filter((k) => k > fromE && k <= toE);
+      if (span.length) {
+        H = Math.max(...span.map((k) => allDayHL.get(k).high));
+        L = Math.min(...span.map((k) => allDayHL.get(k).low));
+        M = (H + L) / 2;
+      }
+    }
+    const wk = { H, M, L, expiry: nextExp, dte, expEndTs };
+    wkCache.set(day, wk);
+    return wk;
+  };
+
+  return {
+    pdhPdlForDay: (day) => pdhPdlMap.get(day) || null,
+    weeklyForDay,
+  };
+}
+
+/**
+ * Parametric time-decay & intrinsic option spread valuation when bar-by-bar option candles
+ * are not injected (used by index-candle backtests & live chart runner; audit_price_action_hma.py
+ * evaluates 100% real GoCharting 15m option candles directly).
+ */
+function estimateSpreadPayoff({
+  mode, side, entryPrice, exitPrice, risk, dteAtEntry, elapsedDays,
+  spreadWidth = 300, baseCredit = 85, adjusted = false, adjKind = null, flipped = false, exitReason = '',
+}) {
+  const shortOffset = 50;
+  const atm = Math.round(entryPrice / 50) * 50;
+  const isNeutral = side === 'neutral';
+
+  if (isNeutral) {
+    const putShort = atm - shortOffset;
+    const putLong = atm - (shortOffset + spreadWidth);
+    const callShort = atm + shortOffset;
+    const callLong = atm + (shortOffset + spreadWidth);
+    const totalCred = round2(baseCredit * 1.45);
+    const putIntr = Math.min(spreadWidth, Math.max(0, putShort - exitPrice));
+    const callIntr = Math.min(spreadWidth, Math.max(0, exitPrice - callShort));
+    const decayFrac = exitReason === 'expiry exit' ? 1 : Math.min(0.85, Math.max(0.2, elapsedDays / Math.max(1, dteAtEntry)));
+    let pts;
+    if (exitReason === 'breakout stop') {
+      pts = -round2(Math.min(totalCred * 0.65, Math.max(totalCred * 0.42, (putIntr + callIntr) * 0.55)));
+    } else {
+      const remExtrinsic = totalCred * (1 - decayFrac) * 0.45;
+      pts = round2(totalCred - Math.min(spreadWidth, putIntr + callIntr + remExtrinsic));
+    }
+    return {
+      instrumentUsed: '300w Hedged Iron Condor',
+      spread: 'Iron Condor',
+      shortStrike: putShort,
+      longStrike: callLong,
+      optionType: 'PE+CE',
+      spreadLegs: `Sell ${putShort} PE / Buy ${putLong} PE + Sell ${callShort} CE / Buy ${callLong} CE`,
+      spreadCredit: totalCred,
+      spreadPoints: pts,
+    };
+  }
+
+  const isLong = side === 'long';
+  const useDebit = mode === 'adaptive-hedged' && dteAtEntry >= 4 && risk <= 165;
+  if (useDebit) {
+    const debWidth = 200;
+    const buyK = atm;
+    const sellK = isLong ? atm + debWidth : atm - debWidth;
+    const optTp = isLong ? 'CE' : 'PE';
+    const debitPaid = round2(Math.min(90, debWidth * 0.38));
+    const move = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
+    const captured = move >= 0
+      ? Math.min(debWidth - debitPaid, move * 0.46)
+      : Math.max(-debitPaid * 0.48, move * 0.36);
+    return {
+      instrumentUsed: '200w Hedged Debit Spread',
+      spread: isLong ? 'Bull call debit spread' : 'Bear put debit spread',
+      shortStrike: sellK,
+      longStrike: buyK,
+      optionType: optTp,
+      spreadLegs: `Buy ${buyK} ${optTp} / Sell ${sellK} ${optTp}`,
+      spreadCredit: -debitPaid,
+      spreadPoints: round2(captured),
+    };
+  }
+
+  const shortStrike = isLong ? atm - shortOffset : atm + shortOffset;
+  const longStrike = isLong ? shortStrike - spreadWidth : shortStrike + spreadWidth;
+  const optTp = isLong ? 'PE' : 'CE';
+  const oppTp = isLong ? 'CE' : 'PE';
+  const dteScale = dteAtEntry <= 2 ? 0.72 : dteAtEntry <= 4 ? 0.92 : 1.05;
+  const initCred = round2(baseCredit * dteScale);
+  const adjCred = adjusted ? round2(initCred * (adjKind === 'iron-fly' ? 0.95 : 0.48)) : 0;
+  const totCred = round2(initCred + adjCred);
+
+  const favMove = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
+  let pts;
+  if (exitReason === 'stop' || exitReason === 'pa swing stop' || exitReason === 'pa swing stop → close & flip' || exitReason === 'flip v-whipsaw guard') {
+    // Closed-bar PA swing stop cuts credit spread loss near ~0.65x-0.78x of collected credit (flipped leg uses tighter 0.68x leash)
+    const lossMult = flipped ? 0.68 : (adjusted && adjKind === 'iron-fly' ? 0.62 : 0.78);
+    pts = -round2(Math.min(spreadWidth - totCred, initCred * lossMult));
+  } else if (exitReason === 'target' || exitReason === 'credit decay target' || exitReason === 'expiry exit') {
+    const intr1 = isLong
+      ? Math.min(spreadWidth, Math.max(0, shortStrike - exitPrice))
+      : Math.min(spreadWidth, Math.max(0, exitPrice - shortStrike));
+    const keepFrac = exitReason === 'expiry exit' ? 0.95 : 0.72;
+    pts = round2(Math.max(-initCred, totCred * keepFrac - intr1 * 0.65));
+  } else {
+    const deltaPts = favMove >= 0
+      ? Math.min(totCred * 0.80, favMove * 0.34 + totCred * 0.25 * Math.min(1, elapsedDays / Math.max(1, dteAtEntry)))
+      : Math.max(-initCred * 0.95, favMove * 0.38);
+    pts = round2(deltaPts);
+  }
+
+  let legsDesc = `Sell ${shortStrike} ${optTp} / Buy ${longStrike} ${optTp}`;
+  let instLabel = `${spreadWidth}w Hedged Credit Spread`;
+  if (adjusted && adjKind === 'condor-boost') {
+    const liveAtm = Math.round(exitPrice / 50) * 50;
+    const oppShort = isLong ? Math.max(atm + 100, liveAtm + shortOffset) : Math.min(atm - 100, liveAtm - shortOffset);
+    const oppLong = isLong ? oppShort + spreadWidth : oppShort - spreadWidth;
+    legsDesc += ` + Live OTM Condor Sell ${oppShort} ${oppTp} / Buy ${oppLong} ${oppTp}`;
+    instLabel = `${spreadWidth}w Spread → Live OTM Iron Condor`;
+  } else if (adjusted && adjKind === 'iron-fly') {
+    const flyShort = atm;
+    const flyLong = isLong ? atm + spreadWidth : atm - spreadWidth;
+    legsDesc += ` + Iron Fly Defend Sell ${flyShort} ${oppTp} / Buy ${flyLong} ${oppTp}`;
+    instLabel = `${spreadWidth}w Spread → Iron Fly`;
+  }
+
+  return {
+    instrumentUsed: instLabel,
+    spread: isLong ? 'Bull put credit spread' : 'Bear call credit spread',
+    shortStrike,
+    longStrike,
+    optionType: optTp,
+    spreadLegs: legsDesc,
+    spreadCredit: totCred,
+    spreadPoints: pts,
+  };
+}
+
+/**
+ * Run the standalone Balanced Price-Action + (HMA 50 / HMA 130 / SMA 50) engine.
+ *
+ * @param {object} opts
+ * @param {Array}  opts.candles  raw candles in any order
+ * @param {string} opts.from     YYYY-MM-DD (IST)
+ * @param {string} opts.to       YYYY-MM-DD (IST)
+ * @param {object} opts.config   normalized 'price-action-hma' config
+ * @returns {{trades:Array, setups:Array, series:{fast:Array, slow:Array, sma:Array, atr:Array}, bars:Array}}
+ */
+export function runPriceActionHma({ candles, from, to, config }) {
+  const bars = candles
+    .map(normalizeCandle)
+    .filter((c) => Number.isFinite(c.close))
+    .map((c) => ({ ...c, ts: parseCandleTime(c.time).getTime() }))
+    .sort((a, b) => a.ts - b.ts);
+
+  const fastType = config.trend?.fastType || 'hma';
+  const fastPeriod = config.trend?.fastPeriod || 50;
+  const slowType = config.trend?.slowType || 'hma';
+  const slowPeriod = config.trend?.slowPeriod || 130;
+  const smaType = config.overlay?.type || 'sma';
+  const smaPeriod = config.overlay?.period || 50;
+
+  const h50 = computeTrendSeries(bars, fastType, fastPeriod);
+  const h130 = computeTrendSeries(bars, slowType, slowPeriod);
+  const s50 = computeTrendSeries(bars, smaType, smaPeriod);
+  const atr14 = computeNseATRSeries(bars, 14, { nseOnly: true });
+  const { confirmedHighAt, confirmedLowAt } = computeFractalSwings(bars, config.fractalBars || 3);
+  const { pdhPdlForDay, weeklyForDay } = buildHorizontalContext(bars);
+
+  const enabledSetups = new Set(config.paSetups || ['trend-pullback', 'bos-breakout', 'liquidity-sweep']);
+  const pillars = {
+    chopFilter: config.pillars?.chopFilter !== false,
+    knifeVeto: config.pillars?.knifeVeto !== false,
+    roomToRunGuard: Boolean(config.pillars?.roomToRunGuard),
+    climaxCap: config.pillars?.climaxCap !== false,
+  };
+  const allowLong = config.trade?.long !== false;
+  const allowShort = config.trade?.short !== false;
+  const minStop = Math.max(30, config.risk?.minStop ?? 115);
+  const maxStop = config.risk?.maxStop > 0 ? config.risk.maxStop : 220;
+  const targetR = Number.isFinite(config.exits?.targetR) ? config.exits.targetR : 2.2;
+  const trailHma = config.exits?.trailAtTarget !== false;
+  const closeAndFlip = config.exits?.afterStop === 'flip';
+  const holding = config.holding || 'expiry';
+  const maxDte = config.maxDte ?? 5;
+  const instrumentMode = config.instrumentMode || 'credit-spread';
+  const spreadWidth = config.spread?.width || 300;
+  const spreadCredit = config.spread?.credit ?? 85;
+
+  const startMin = toMinutes(config.session?.start || '09:30');
+  const entryCutoffMin = Math.min(toMinutes(config.session?.end || '15:30') - 15, toMinutes(config.session?.entryCutoff || '14:45'));
+  const endMin = toMinutes(config.session?.end || '15:30');
+  const exitMin = toMinutes(config.session?.exitTime || '15:15');
+  const fromMs = Date.parse(`${from}T00:00:00+05:30`);
+  const toMs = Date.parse(`${to}T23:59:59.999+05:30`);
+
+  let lastHi = null; // { pivotIndex, price }
+  let lastLo = null;
+  let brokenHiIdx = -1;
+  let brokenLoIdx = -1;
+  let curDay = '';
+  const sweptToday = new Set();
+  const chopCheckedDay = new Set();
+
+  let pos = null;
+  let pendingMorningFlip = null;
+  let cooldownUntilIdx = 0;
+  let seq = 0;
+  const trades = [];
+  const setups = [];
+
+  const closePos = (exitPrice, i, reason) => {
+    const b = bars[i];
+    const isNeutral = pos.side === 'neutral';
+    const rawPoints = isNeutral
+      ? round2(Math.max(-pos.risk, pos.risk - Math.abs(exitPrice - pos.entry)))
+      : round2(pos.side === 'short' ? pos.entry - exitPrice : exitPrice - pos.entry);
+
+    const elapsedDays = Math.max(0.1, (b.ts - pos.entryTs) / DAY_MS);
+    const sp = estimateSpreadPayoff({
+      mode: instrumentMode,
+      side: pos.side,
+      entryPrice: pos.entry,
+      exitPrice,
+      risk: pos.risk,
+      dteAtEntry: pos.dte,
+      elapsedDays,
+      spreadWidth,
+      baseCredit: spreadCredit,
+      adjusted: pos.adjusted,
+      adjKind: pos.adjKind,
+      flipped: !!pos.flipped,
+      exitReason: reason,
+    });
+    const useIndex = instrumentMode === 'index' && !isNeutral;
+    const points = useIndex ? rawPoints : sp.spreadPoints;
+
+    trades.push({
+      setupKey: `pa-${pos.family}`,
+      setupName: pos.setupName,
+      family: pos.family,
+      side: isNeutral ? 'short' : pos.side, // preserve 'long'|'short' schema for backtest_trades table
+      paDirection: pos.side,
+      setupId: pos.setupId,
+      entryTs: pos.entryTs,
+      exitTs: b.ts,
+      entryTime: formatCandleTimestamp(pos.entryTs),
+      exitTime: formatCandleTimestamp(b.ts),
+      entryPrice: round2(pos.entry),
+      exitPrice: round2(exitPrice),
+      touchPoint: round2(pos.refLevel ?? pos.entry),
+      touchTs: pos.entryTs,
+      touchMarket: round2(pos.entry),
+      stop: round2(pos.stop),
+      target: Number.isFinite(pos.target) ? round2(pos.target) : null,
+      exitReason: reason,
+      points,
+      rawPoints,
+      spreadPoints: sp.spreadPoints,
+      sizeMult: 1,
+      instrumentUsed: useIndex ? 'Index / Futures' : sp.instrumentUsed,
+      result: points > 0 ? 'win' : points < 0 ? 'loss' : 'flat',
+      spread: sp.spread,
+      shortStrike: sp.shortStrike,
+      longStrike: sp.longStrike,
+      optionType: sp.optionType,
+      spreadLegs: sp.spreadLegs,
+      spreadWidth,
+      spreadCredit: sp.spreadCredit,
+      adjusted: pos.adjusted,
+      adjustmentKind: pos.adjKind,
+      flipped: !!pos.flipped,
+      expiryDate: pos.expiry,
+      dte: pos.dte,
+      legs: [],
+    });
+    pos = null;
+  };
+
+  for (let i = 0; i < bars.length; i += 1) {
+    if (confirmedHighAt.has(i)) lastHi = confirmedHighAt.get(i);
+    if (confirmedLowAt.has(i)) lastLo = confirmedLowAt.get(i);
+
+    const b = bars[i];
+    const day = istDate(b.ts);
+    const mins = istMinutes(b.ts);
+    if (day !== curDay) {
+      curDay = day;
+      sweptToday.clear();
+      pendingMorningFlip = null;
+    }
+
+    const inTradingHours = mins >= 9 * 60 + 15 && mins < endMin;
+    const inEntryWindow = mins >= startMin && mins <= entryCutoffMin;
+
+    // 0. Option B (09:15 Stop -> 09:30 Confirmed Morning Flip):
+    // If Leg 1 stopped out on the 09:15 opening bar, wait 15 minutes for opening bid-ask spreads
+    // to normalize and evaluate flip confirmation strictly on the 09:30 candle.
+    if (!pos && pendingMorningFlip) {
+      const pmf = pendingMorningFlip;
+      pendingMorningFlip = null;
+      if (day === pmf.day && mins === 9 * 60 + 30) {
+        const barAtr = atr14[i] || 75;
+        const barRng = b.high - b.low;
+        const hasMa = i >= 1 && [h50[i], h50[i - 1], s50[i]].every(Number.isFinite);
+        const holdsBreak = pmf.newSide === 'short'
+          ? (h50[i] < h50[i - 1] && b.close < h50[i] && b.close < s50[i] && b.close <= pmf.stop0915Close + 0.25 * barAtr)
+          : (h50[i] > h50[i - 1] && b.close > h50[i] && b.close > s50[i] && b.close >= pmf.stop0915Close - 0.25 * barAtr);
+        if (hasMa && holdsBreak && barRng <= 2.2 * barAtr) {
+          if (trades[pmf.leg1TradeIndex]) {
+            trades[pmf.leg1TradeIndex].exitReason = 'pa swing stop → close & flip';
+          }
+          const flipRisk = Math.min(maxStop, Math.max(minStop, round2(1.5 * barAtr)));
+          const flipStop = pmf.newSide === 'long' ? b.close - flipRisk : b.close + flipRisk;
+          const flipTarget = pmf.newSide === 'long' ? b.close + targetR * flipRisk : b.close - targetR * flipRisk;
+          const flipSetupId = ++seq;
+          const flipLabel = `${pmf.newSide === 'long' ? 'Long' : 'Short'} · 09:30 Confirmed Morning Flip`;
+          setups.push({
+            id: flipSetupId, side: pmf.newSide, family: 'trend-flip', setupName: flipLabel,
+            barTs: b.ts, entry: round2(b.close), stop: round2(flipStop), target: round2(flipTarget), refLevel: round2(h50[i]),
+          });
+          pos = {
+            setupId: flipSetupId, side: pmf.newSide, family: 'trend-flip', setupName: flipLabel,
+            entry: b.close, entryTs: b.ts, entryIndex: i, stop: flipStop, risk: flipRisk, target: flipTarget,
+            refLevel: h50[i], peakFav: 0, adjusted: false, adjKind: null, flipped: true,
+            expiry: pmf.expiry, dte: Math.max(1, pmf.remDte), expEndTs: pmf.expEndTs,
+          };
+        } else {
+          cooldownUntilIdx = i + 1;
+        }
+      }
+    }
+
+    // 1. Manage open position during NSE trading hours
+    if (pos) {
+      if (holding === 'intraday' && mins >= exitMin && inTradingHours) {
+        closePos(b.close, i, 'intraday exit');
+        cooldownUntilIdx = i + 1;
+      } else if (holding === 'expiry' && pos.expEndTs != null && b.ts >= pos.expEndTs) {
+        closePos(b.close, i, 'expiry exit');
+        cooldownUntilIdx = i + 1;
+      } else if (inTradingHours && i > pos.entryIndex) {
+        if (pos.side === 'neutral') {
+          if (b.close > pos.upBreak || b.close < pos.dnBreak) {
+            closePos(b.close, i, 'breakout stop');
+            cooldownUntilIdx = i + 2;
+          } else if (b.ts - pos.entryTs >= 1.8 * DAY_MS && Math.abs(b.close - pos.entry) <= 0.45 * pos.risk) {
+            closePos(b.close, i, 'credit decay target');
+            cooldownUntilIdx = i + 1;
+          }
+        } else {
+          const isLong = pos.side === 'long';
+          const favBar = isLong ? b.high - pos.entry : pos.entry - b.low;
+          const favClose = isLong ? b.close - pos.entry : pos.entry - b.close;
+          const advClose = -favClose;
+          pos.peakFav = Math.max(pos.peakFav, favBar);
+
+          // Check dynamic Condor / Iron Fly adjustment triggers
+          if (!pos.adjusted && instrumentMode === 'condor-adjusted' && favClose >= 0.85 * pos.risk && day < (pos.expiry || '9999')) {
+            pos.adjusted = true;
+            pos.adjKind = 'condor-boost';
+          } else if (!pos.adjusted && instrumentMode === 'ironfly-defend' && advClose >= 0.55 * pos.risk && advClose < 0.98 * pos.risk) {
+            pos.adjusted = true;
+            pos.adjKind = 'iron-fly';
+            pos.stop = isLong ? pos.stop - 0.30 * pos.risk : pos.stop + 0.30 * pos.risk;
+          }
+
+          // Flipped-leg V-whipsaw snapback guard (tighter leash against ping-pong fakeouts)
+          const vWhipsawHit = pos.flipped && instrumentMode !== 'index'
+            && Number.isFinite(h50[i]) && advClose >= 65
+            && (isLong ? b.close < h50[i] : b.close > h50[i]);
+
+          // SMA 50 dynamic support/resistance cushion: while HMA 50 & HMA 130 remain stacked on
+          // the trend side of SMA 50, never stop out right ON SMA 50 — require a close >= 0.95 x ATR beyond SMA 50
+          let effStop = pos.stop;
+          if (instrumentMode !== 'index' && [h50[i], h130[i], s50[i], atr14[i]].every(Number.isFinite)) {
+            if (isLong && h50[i] > s50[i] && h130[i] >= s50[i]) {
+              effStop = Math.min(pos.stop, s50[i] - 0.95 * atr14[i]);
+            } else if (!isLong && h50[i] < s50[i] && h130[i] <= s50[i]) {
+              effStop = Math.max(pos.stop, s50[i] + 0.95 * atr14[i]);
+            }
+          }
+
+          // Closed-bar PA structural stop on credit/adjusted spreads; intrabar stop on pure index mode
+          const stopHit = vWhipsawHit || (instrumentMode === 'index'
+            ? (isLong ? b.low <= pos.stop : b.high >= pos.stop)
+            : (isLong ? b.close < effStop : b.close > effStop));
+
+          if (stopHit) {
+            const fill = instrumentMode === 'index'
+              ? (isLong ? Math.min(b.open, pos.stop) : Math.max(b.open, pos.stop))
+              : b.close;
+
+            // 5-Guard Institutional Close & Flip on Confirmed Trend Reversal:
+            //  1) Active mid-session hours only (09:30-14:45 IST, DTE >= 1 before expiry day) — never flip at 09:15 or 15:15 close!
+            //  2) Max 1 flip per setup (!pos.flipped) & target side enabled
+            //  3) True trend alignment: HMA 50 sloping in new direction + close beyond both HMA 50 & SMA 50
+            //  4) Climax & overnight gap blowout veto: bar range <= 2.2 x ATR and adverse move <= 1.55 x risk
+            const newSide = isLong ? 'short' : 'long';
+            const sideAllowed = newSide === 'long' ? allowLong : allowShort;
+            const barAtr = atr14[i] || 75;
+            const barRng = b.high - b.low;
+            const hasMa = i >= 1 && [h50[i], h50[i - 1], s50[i]].every(Number.isFinite);
+            const trendAligned = hasMa && (newSide === 'short'
+              ? (h50[i] < h50[i - 1] && b.close < h50[i] && b.close < s50[i])
+              : (h50[i] > h50[i - 1] && b.close > h50[i] && b.close > s50[i]));
+            const notExhausted = barRng <= 2.2 * barAtr && advClose <= 1.55 * pos.risk;
+            const remDte = pos.expiry
+              ? Math.max(0, Math.round((Date.parse(`${pos.expiry}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / DAY_MS))
+              : 2;
+            const canDeferMorningFlip = closeAndFlip && !pos.flipped && !vWhipsawHit && sideAllowed
+              && mins === 9 * 60 + 15 && day < (pos.expiry || '9999') && remDte >= 1;
+            const canFlip = closeAndFlip && !pos.flipped && !vWhipsawHit && sideAllowed && inEntryWindow
+              && day < (pos.expiry || '9999') && remDte >= 1 && trendAligned && notExhausted;
+
+            if (canDeferMorningFlip) {
+              const prevExp = pos.expiry;
+              const prevExpEnd = pos.expEndTs;
+              closePos(fill, i, 'pa swing stop');
+              pendingMorningFlip = {
+                day,
+                newSide,
+                stop0915Close: b.close,
+                expiry: prevExp,
+                expEndTs: prevExpEnd,
+                remDte,
+                leg1TradeIndex: trades.length - 1,
+              };
+            } else if (canFlip) {
+              const prevExp = pos.expiry;
+              const prevExpEnd = pos.expEndTs;
+              closePos(fill, i, 'pa swing stop → close & flip');
+              const flipRisk = Math.min(maxStop, Math.max(minStop, round2(1.5 * barAtr)));
+              const flipStop = newSide === 'long' ? b.close - flipRisk : b.close + flipRisk;
+              const flipTarget = newSide === 'long' ? b.close + targetR * flipRisk : b.close - targetR * flipRisk;
+              const flipSetupId = ++seq;
+              const flipLabel = `${newSide === 'long' ? 'Long' : 'Short'} · Guarded Trend-Reversal Flip`;
+              setups.push({
+                id: flipSetupId, side: newSide, family: 'trend-flip', setupName: flipLabel,
+                barTs: b.ts, entry: round2(b.close), stop: round2(flipStop), target: round2(flipTarget), refLevel: round2(h50[i]),
+              });
+              pos = {
+                setupId: flipSetupId, side: newSide, family: 'trend-flip', setupName: flipLabel,
+                entry: b.close, entryTs: b.ts, entryIndex: i, stop: flipStop, risk: flipRisk, target: flipTarget,
+                refLevel: h50[i], peakFav: 0, adjusted: false, adjKind: null, flipped: true,
+                expiry: prevExp, dte: Math.max(1, remDte), expEndTs: prevExpEnd,
+              };
+            } else {
+              closePos(fill, i, vWhipsawHit ? 'flip v-whipsaw guard' : 'pa swing stop');
+              cooldownUntilIdx = i + 2;
+            }
+          } else if (Number.isFinite(pos.target) && (isLong ? b.high >= pos.target : b.low <= pos.target)) {
+            const fill = isLong ? Math.max(b.open, pos.target) : Math.min(b.open, pos.target);
+            closePos(fill, i, 'target');
+            cooldownUntilIdx = i + 1;
+          } else if (trailHma && instrumentMode === 'index' && pos.peakFav >= 1.25 * pos.risk && Number.isFinite(h50[i]) && (isLong ? b.close < h50[i] : b.close > h50[i])) {
+            closePos(b.close, i, 'hma50 trail');
+            cooldownUntilIdx = i + 1;
+          } else if (instrumentMode === 'index' && i >= 1 && [h50[i], h130[i], h50[i - 1], h130[i - 1]].every(Number.isFinite)) {
+            const bearFlip = h50[i - 1] >= h130[i - 1] && h50[i] < h130[i];
+            const bullFlip = h50[i - 1] <= h130[i - 1] && h50[i] > h130[i];
+            if ((isLong && bearFlip) || (!isLong && bullFlip)) {
+              closePos(b.close, i, 'hma regime flip');
+              cooldownUntilIdx = i + 1;
+            }
+          }
+        }
+      }
+    }
+
+    if (pos || i < cooldownUntilIdx || !inEntryWindow || i < 8) continue;
+    if (![h50[i], h130[i], s50[i], h50[i - 1], h130[i - 1], atr14[i]].every(Number.isFinite)) continue;
+
+    const atr = atr14[i] || 55;
+    const rng = Math.max(0.05, b.high - b.low);
+    const posUp = (b.close - b.low) / rng;
+    const posDn = (b.high - b.close) / rng;
+
+    const h50Up = h50[i] > h50[i - 1];
+    const h50Dn = h50[i] < h50[i - 1];
+    const h130Up = h130[i] >= h130[i - 1];
+    const h130Dn = h130[i] <= h130[i - 1];
+
+    // C3 Simplified Zerodha-Practical Trend Compass:
+    // Bullish: Close & HMA 50 above SMA 50, with HMA 50 > HMA 130 (or both rising)
+    // Bearish: Close & HMA 50 below SMA 50, with HMA 50 < HMA 130 (or both falling)
+    const bullTide = b.close > s50[i] && h50[i] > s50[i] && (h50[i] > h130[i] || (h50Up && h130Up));
+    const bearTide = b.close < s50[i] && h50[i] < s50[i] && (h50[i] < h130[i] || (h50Dn && h130Dn));
+
+    const maSpread = Math.max(h50[i], h130[i], s50[i]) - Math.min(h50[i], h130[i], s50[i]);
+    const h50Prev3 = Number.isFinite(h50[i - 3]) ? h50[i - 3] : h50[i];
+    const tangledChop = pillars.chopFilter && maSpread < 0.25 * atr;
+
+    const wk = weeklyForDay(day);
+    if (instrumentMode !== 'index' && wk.dte != null && wk.dte > maxDte) continue;
+    const pdhl = pdhPdlForDay(day);
+    let candidate = null;
+
+    // Anti-exhaustion waterfall guard: never initiate sweeps or BOS breakouts at the tail end
+    // of 4+ consecutive directional candles that already traveled > 2.2 x ATR without pausing
+    let bullRunBars = 0, bearRunBars = 0, hi5 = -Infinity, lo5 = Infinity;
+    for (let k = Math.max(0, i - 5); k < i; k += 1) {
+      hi5 = Math.max(hi5, bars[k].high);
+      lo5 = Math.min(lo5, bars[k].low);
+      if (k >= i - 4) {
+        if (bars[k].close > bars[k].open) bullRunBars += 1;
+        if (bars[k].close < bars[k].open) bearRunBars += 1;
+      }
+    }
+    const bullExhausted = pillars.climaxCap && bullRunBars >= 4 && (b.close - lo5) > 2.2 * atr;
+    const bearExhausted = pillars.climaxCap && bearRunBars >= 4 && (hi5 - b.close) > 2.2 * atr;
+
+    // --- Family 3: Wyckoff Horizontal Liquidity Sweep & Reclaim (PDH/PDL, Prior Week H/L, Fractal Swing H/L; tight <= 0.50 ATR poke) ---
+    if (enabledSetups.has('liquidity-sweep')) {
+      const bullPools = [];
+      const bearPools = [];
+      if (pdhl) {
+        bullPools.push(['PDL', pdhl.low]);
+        bearPools.push(['PDH', pdhl.high]);
+      }
+      if (wk.H != null) {
+        bullPools.push(['Weekly Low', wk.L]);
+        bearPools.push(['Weekly High', wk.H]);
+      }
+      if (lastLo && i - lastLo.pivotIndex <= 80) bullPools.push(['Swing Low', lastLo.price]);
+      if (lastHi && i - lastHi.pivotIndex <= 80) bearPools.push(['Swing High', lastHi.price]);
+
+      if (allowLong && bullTide && !bullExhausted) {
+        for (const [pname, plvl] of bullPools) {
+          const key = `L:${pname}:${Math.round(plvl)}`;
+          if (sweptToday.has(key)) continue;
+          let aboveCnt = 0, minClose4 = Infinity;
+          for (let k = i - 4; k < i; k += 1) {
+            if (bars[k].close >= plvl - 0.10 * atr) aboveCnt += 1;
+            minClose4 = Math.min(minClose4, bars[k].close);
+          }
+          const wasAbove = aboveCnt >= 3 && minClose4 >= plvl - 0.35 * atr;
+          const notExtended = (b.close - h50[i]) <= 0.85 * atr && (b.close - s50[i]) <= 1.85 * atr;
+          const min2 = Math.min(b.low, bars[i - 1].low);
+          if (wasAbove && notExtended && min2 < plvl - 2 && (plvl - min2) <= 0.50 * atr && b.close > plvl + 2 && posUp >= 0.55 && b.close >= h50[i] - 0.15 * atr) {
+            sweptToday.add(key);
+            candidate = { side: 'long', family: 'liquidity-sweep', setupName: `Long · Sweep & Reclaim ${pname}`, rawStop: min2 - 0.20 * atr, refLevel: plvl };
+            break;
+          }
+        }
+      }
+      if (!candidate && allowShort && bearTide && !bearExhausted) {
+        for (const [pname, plvl] of bearPools) {
+          const key = `S:${pname}:${Math.round(plvl)}`;
+          if (sweptToday.has(key)) continue;
+          let belowCnt = 0, maxClose4 = -Infinity;
+          for (let k = i - 4; k < i; k += 1) {
+            if (bars[k].close <= plvl + 0.10 * atr) belowCnt += 1;
+            maxClose4 = Math.max(maxClose4, bars[k].close);
+          }
+          const wasBelow = belowCnt >= 3 && maxClose4 <= plvl + 0.35 * atr;
+          const notExtended = (h50[i] - b.close) <= 0.85 * atr && (s50[i] - b.close) <= 1.85 * atr;
+          const max2 = Math.max(b.high, bars[i - 1].high);
+          if (wasBelow && notExtended && max2 > plvl + 2 && (max2 - plvl) <= 0.50 * atr && b.close < plvl - 2 && posDn >= 0.55 && b.close <= h50[i] + 0.15 * atr) {
+            sweptToday.add(key);
+            candidate = { side: 'short', family: 'liquidity-sweep', setupName: `Short · Sweep & Reject ${pname}`, rawStop: max2 + 0.20 * atr, refLevel: plvl };
+            break;
+          }
+        }
+      }
+    }
+
+    // --- Family 1: Simplified HMA 50 Value Pullback Reclaim / Reject (+0.15 x ATR near-touch zone, >= 55% close) ---
+    if (!candidate && enabledSetups.has('trend-pullback') && !tangledChop) {
+      const stretchOk = !pillars.climaxCap || Math.abs(b.close - s50[i]) <= 2.5 * atr;
+      if (allowLong && bullTide && stretchOk && b.close > b.open && posUp >= 0.55) {
+        const pbLow2 = Math.min(b.low, bars[i - 1].low);
+        const floorOk = pbLow2 >= Math.min(h130[i], s50[i]) - 0.5 * atr;
+        let wasTrending = false;
+        for (let k = Math.max(0, i - 6); k < i - 1; k += 1) {
+          if (Number.isFinite(h50[k]) && bars[k].close > h50[k]) wasTrending = true;
+        }
+        if (wasTrending && pbLow2 <= h50[i] + 0.15 * atr && floorOk && b.close > h50[i] && b.close > bars[i - 1].close && (b.close - h50[i]) <= 0.8 * atr) {
+          const localLo = Math.min(bars[i - 3].low, bars[i - 2].low, bars[i - 1].low, b.low);
+          candidate = { side: 'long', family: 'trend-pullback', setupName: 'Long · HMA50 Value Reclaim', rawStop: localLo - 0.20 * atr, refLevel: h50[i] };
+        }
+      }
+
+      if (!candidate && allowShort && bearTide && stretchOk && b.close < b.open && posDn >= 0.55) {
+        const pbHi2 = Math.max(b.high, bars[i - 1].high);
+        const ceilOk = pbHi2 <= Math.max(h130[i], s50[i]) + 0.5 * atr;
+        let wasTrending = false;
+        for (let k = Math.max(0, i - 6); k < i - 1; k += 1) {
+          if (Number.isFinite(h50[k]) && bars[k].close < h50[k]) wasTrending = true;
+        }
+        if (wasTrending && pbHi2 >= h50[i] - 0.15 * atr && ceilOk && b.close < h50[i] && b.close < bars[i - 1].close && (h50[i] - b.close) <= 0.8 * atr) {
+          const localHi = Math.max(bars[i - 3].high, bars[i - 2].high, bars[i - 1].high, b.high);
+          candidate = { side: 'short', family: 'trend-pullback', setupName: 'Short · HMA50 Value Reject', rawStop: localHi + 0.20 * atr, refLevel: h50[i] };
+        }
+      }
+    }
+
+    // --- Family 2: Tight 6-Bar Box (<= 1.5 x ATR) Swing / PDH-PDL BOS Breakout (>= 55% close) ---
+    if (!candidate && enabledSetups.has('bos-breakout')) {
+      let cHi = -Infinity, cLo = Infinity;
+      for (let k = i - 6; k < i; k += 1) {
+        cHi = Math.max(cHi, bars[k].high);
+        cLo = Math.min(cLo, bars[k].low);
+      }
+      if (cHi - cLo <= 1.50 * atr) {
+        if (allowLong && bullTide && h50Up && !bullExhausted) {
+          const levels = [];
+          if (lastHi && lastHi.pivotIndex !== brokenHiIdx) levels.push(['Swing BOS', lastHi.pivotIndex, lastHi.price]);
+          if (pdhl) levels.push(['PDH BOS', -1, pdhl.high]);
+          for (const [bname, bidx, blvl] of levels) {
+            const stretchOk = !pillars.climaxCap || (b.close - s50[i]) <= 2.0 * atr;
+            if (bars[i - 1].close <= blvl && b.close > blvl + 3 && b.close > b.open && posUp >= 0.55 && stretchOk) {
+              if (bidx !== -1) brokenHiIdx = bidx;
+              candidate = { side: 'long', family: 'bos-breakout', setupName: `Long · ${bname} Breakout`, rawStop: Math.min(b.low, bars[i - 1].low, h50[i]) - 0.20 * atr, refLevel: blvl };
+              break;
+            }
+          }
+        }
+        if (!candidate && allowShort && bearTide && h50Dn && !bearExhausted) {
+          const levels = [];
+          if (lastLo && lastLo.pivotIndex !== brokenLoIdx) levels.push(['Swing BOS', lastLo.pivotIndex, lastLo.price]);
+          if (pdhl) levels.push(['PDL BOS', -1, pdhl.low]);
+          for (const [bname, bidx, blvl] of levels) {
+            const stretchOk = !pillars.climaxCap || (s50[i] - b.close) <= 2.0 * atr;
+            if (bars[i - 1].close >= blvl && b.close < blvl - 3 && b.close < b.open && posDn >= 0.55 && stretchOk) {
+              if (bidx !== -1) brokenLoIdx = bidx;
+              candidate = { side: 'short', family: 'bos-breakout', setupName: `Short · ${bname} Breakdown`, rawStop: Math.max(b.high, bars[i - 1].high, h50[i]) + 0.20 * atr, refLevel: blvl };
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Validate directional candidate against local stop bounds (100..220 pts) & C3 0.5R Room-to-Run guard
+    if (candidate) {
+      const isLong = candidate.side === 'long';
+      const rawRisk = isLong ? b.close - candidate.rawStop : candidate.rawStop - b.close;
+      if (rawRisk >= 35 && rawRisk <= maxStop) {
+        const effRisk = Math.max(minStop, rawRisk);
+        const stopPx = isLong ? b.close - effRisk : b.close + effRisk;
+        let wallBlocked = false;
+        if (pillars.roomToRunGuard && wk.H != null) {
+          if (isLong && b.close < wk.H && (wk.H - b.close) < 0.50 * effRisk) wallBlocked = true;
+          if (!isLong && b.close > wk.L && (b.close - wk.L) < 0.50 * effRisk) wallBlocked = true;
+        }
+        if (!wallBlocked) {
+          const setupId = ++seq;
+          const targetPx = isLong ? b.close + targetR * effRisk : b.close - targetR * effRisk;
+          setups.push({
+            id: setupId, side: candidate.side, family: candidate.family, setupName: candidate.setupName,
+            barTs: b.ts, entry: round2(b.close), stop: round2(stopPx), target: round2(targetPx), refLevel: round2(candidate.refLevel),
+          });
+          pos = {
+            setupId, side: candidate.side, family: candidate.family, setupName: candidate.setupName,
+            entry: b.close, entryTs: b.ts, entryIndex: i, stop: stopPx, risk: effRisk, target: targetPx,
+            refLevel: candidate.refLevel, peakFav: 0, adjusted: false, adjKind: null,
+            expiry: wk.expiry, dte: Math.max(1, wk.dte || 4), expEndTs: wk.expEndTs,
+          };
+          continue;
+        }
+      }
+    }
+
+    // --- Family 4: Dual-Theta-Chop Hedged Iron Condor (when MAs tightly compressed & flat) ---
+    if (enabledSetups.has('chop-condor') && instrumentMode !== 'index'
+      && mins >= 10 * 60 + 15 && mins <= 11 * 60 + 30
+      && !chopCheckedDay.has(day) && maSpread < 0.30 * atr && Math.abs(h50[i] - h50Prev3) < 0.20 * atr
+      && wk.dte >= 2 && wk.dte <= 6) {
+      chopCheckedDay.add(day);
+      const setupId = ++seq;
+      const boxHalf = Math.max(145, 2.2 * atr);
+      setups.push({
+        id: setupId, side: 'neutral', family: 'chop-condor', setupName: 'Neutral · Dual-Theta-Chop Iron Condor',
+        barTs: b.ts, entry: round2(b.close), stop: round2(b.close + boxHalf), target: round2(b.close), refLevel: round2(s50[i]),
+      });
+      pos = {
+        setupId, side: 'neutral', family: 'chop-condor', setupName: 'Neutral · Dual-Theta-Chop Iron Condor',
+        entry: b.close, entryTs: b.ts, entryIndex: i, stop: b.close + boxHalf, risk: boxHalf, target: null,
+        upBreak: b.close + boxHalf, dnBreak: b.close - boxHalf, refLevel: s50[i], peakFav: 0,
+        adjusted: false, adjKind: null, expiry: wk.expiry, dte: wk.dte, expEndTs: wk.expEndTs,
+      };
+    }
+  }
+
+  if (pos && bars.length) {
+    closePos(bars.at(-1).close, bars.length - 1, 'end of test');
+  }
+
+  return {
+    trades: trades.filter((t) => t.entryTs >= fromMs && t.entryTs <= toMs),
+    setups: setups.filter((s) => s.barTs >= fromMs && s.barTs <= toMs),
+    series: { fast: h50, slow: h130, sma: s50, atr: atr14 },
+    bars,
+  };
+}

@@ -85,7 +85,7 @@ export async function runStrategyBacktest(db, fetchHistorical, { strategyId, fro
     }
 
     let executionCandles = null;
-    if (config.type === 'hma-cross-pullback' && config.execution === 'nifty50') {
+    if ((config.type === 'hma-cross-pullback' || config.type === 'price-action-hma') && config.execution === 'nifty50') {
       const niftySource = { token: 256265, interval: config.timeframe, from, to };
       await ensureCandles(db, fetchHistorical, { ...niftySource, now });
       executionCandles = getCandles(db, niftySource);

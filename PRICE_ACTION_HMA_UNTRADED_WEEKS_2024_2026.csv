@@ -1,0 +1,42 @@
+untraded_no,expiry_date,fy,trading_days_in_week,nifty_spot_open,nifty_spot_high,nifty_spot_low,nifty_spot_close,weekly_range_pts,weekly_net_change_pts,raw_15m_pa_present,raw_15m_pa_bar_count,3c_dte1_5_signals,skip_category,senior_trader_verdict
+1,2024-01-25,FY23-24 (Q4 Jan-Mar),5,21654.7,21722.3,21220.0,21370.8,502.3,-283.9,YES,19,1,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+2,2024-02-01,FY23-24 (Q4 Jan-Mar),4,21546.2,21797.1,21521.3,21690.3,275.8,+144.1,YES,33,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+3,2024-03-28,FY23-24 (Q4 Jan-Mar),4,21898.8,22503.2,21898.8,22343.1,604.5,+444.3,YES,17,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+4,2024-06-06,FY24-25,5,22634.4,23306.0,21294.1,22849.0,2011.9,+214.6,YES,17,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+5,2024-06-20,FY24-25,4,23351.4,23612.3,23342.2,23579.2,270.1,+227.8,YES,25,1,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+6,2024-07-11,FY24-25,5,24186.0,24434.0,24186.0,24338.5,248.0,+152.5,YES,22,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+7,2024-07-18,FY24-25,4,24434.4,24820.9,24362.9,24779.3,458.0,+344.9,YES,16,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+8,2024-09-05,FY24-25,5,25253.0,25315.4,25095.3,25144.8,220.1,-108.2,YES,19,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+9,2024-09-19,FY24-25,5,25315.9,25605.0,25315.9,25445.0,289.0,+129.1,YES,21,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+10,2024-10-03,FY24-25,4,26230.6,26266.5,25244.8,25266.0,1021.7,-964.6,YES,21,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+11,2024-10-17,FY24-25,5,24986.8,25176.2,24734.8,24750.2,441.4,-236.5,YES,28,1,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+12,2024-11-07,FY24-25,5,24348.8,24521.8,23847.2,24194.6,674.6,-154.2,YES,22,1,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+13,2024-12-26,FY24-25,4,23913.0,24046.0,23539.3,23760.3,506.7,-152.7,YES,18,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+14,2025-02-13,FY24-25,5,23594.5,23683.6,22830.6,23019.4,853.0,-575.0,YES,17,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+15,2025-03-06,FY24-25,5,22336.1,22547.8,22001.6,22529.2,546.2,+193.1,YES,15,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+16,2025-04-09,FY25-26,4,23076.0,23076.0,21846.2,22420.4,1229.9,-655.6,YES,32,1,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+17,2025-04-17,FY25-26,4,22762.2,23859.7,22762.2,23837.8,1097.5,+1075.6,YES,15,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+18,2025-06-12,FY25-26,5,24729.5,25214.8,24687.3,24856.0,527.4,+126.5,YES,34,1,B. Odd 50-Step Strike Had No Historical 15m Bar at Trigger,TRADEABLE LIVE ON KITE — Valid 3c setup
+19,2025-06-19,FY25-26,5,24644.2,24961.5,24621.2,24744.7,340.3,+100.5,YES,22,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+20,2025-07-03,FY25-26,5,25538.6,25640.3,25396.8,25397.4,243.5,-141.2,YES,23,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+21,2025-07-10,FY25-26,5,25424.9,25544.8,25339.6,25348.2,205.2,-76.8,YES,41,1,B. Odd 50-Step Strike Had No Historical 15m Bar at Trigger,TRADEABLE LIVE ON KITE — Valid 3c setup
+22,2025-08-28,FY25-26,4,24986.8,25004.7,24502.2,24533.1,502.4,-453.7,YES,17,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+23,2025-09-16,FY25-26,5,24990.7,25254.5,24918.4,25254.5,336.0,+263.8,YES,27,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+24,2025-09-23,FY25-26,5,25303.2,25431.2,25098.9,25185.8,332.2,-117.4,YES,22,1,B. Odd 50-Step Strike Had No Historical 15m Bar at Trigger,TRADEABLE LIVE ON KITE — Valid 3c setup
+25,2025-10-20,FY25-26,4,25252.7,25898.4,25216.5,25850.7,681.9,+598.0,YES,19,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+26,2025-10-28,FY25-26,5,25893.7,26095.9,25724.4,25965.4,371.5,+71.8,YES,26,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+27,2025-12-02,FY25-26,5,25979.9,26297.7,25979.9,26057.0,317.8,+77.1,YES,28,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+28,2025-12-30,FY25-26,4,26217.1,26231.0,25884.5,25970.5,346.4,-246.5,YES,19,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+29,2026-01-06,FY25-26,5,26016.3,26359.2,25973.2,26174.7,386.0,+158.4,YES,18,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+30,2026-02-17,FY25-26,5,25980.6,25980.6,25460.5,25716.0,520.0,-264.6,YES,22,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+31,2026-06-02,FY26-27 (Apr-Dec),4,23904.0,23974.7,23274.8,23523.3,699.9,-380.7,YES,15,1,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+32,2026-06-16,FY26-27 (Apr-Dec),5,23339.8,24002.1,23115.7,23995.0,886.4,+655.2,YES,11,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+33,2026-07-14,FY26-27 (Apr-Dec),5,24239.2,24293.5,23828.7,24035.2,464.8,-204.0,YES,29,1,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+34,2026-08-18,FY26-27 (Apr-Dec),5,24457.4,24457.4,24154.9,24154.9,302.5,-302.5,YES,17,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+35,2026-08-25,FY26-27 (Apr-Dec),5,24096.8,24334.5,24039.0,24334.5,295.5,+237.8,YES,26,1,B. Odd 50-Step Strike Had No Historical 15m Bar at Trigger,TRADEABLE LIVE ON KITE — Valid 3c setup
+36,2026-09-29,FY26-27 (Apr-Dec),5,23367.8,23458.1,22578.8,22716.2,879.3,-651.6,YES,26,3,B. Odd 50-Step Strike Had No Historical 15m Bar at Trigger,TRADEABLE LIVE ON KITE — Valid 3c setup
+37,2026-10-06,FY26-27 (Apr-Dec),4,22721.7,22788.6,22248.4,22776.1,540.2,+54.4,YES,19,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
+38,2026-10-13,FY26-27 (Apr-Dec),5,22624.0,22722.0,22203.2,22722.0,518.7,+98.0,YES,26,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+39,2026-10-19,FY26-27 (Apr-Dec),4,22687.0,23146.2,22560.6,22889.0,585.6,+202.0,YES,30,5,A. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+40,2026-10-27,FY26-27 (Apr-Dec),5,23079.8,23097.7,22403.6,22749.8,694.1,-330.1,YES,34,1,B. Odd 50-Step Strike Had No Historical 15m Bar at Trigger,TRADEABLE LIVE ON KITE — Valid 3c setup
+41,2026-12-18,FY26-27 (Apr-Dec),3,25812.2,25814.3,25473.2,25808.0,341.0,-4.2,YES,22,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility (>220pt stop blew DD to 25.3%)
