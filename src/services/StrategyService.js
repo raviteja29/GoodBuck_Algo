@@ -104,6 +104,7 @@ export function describeInWords(config, setupCatalogue = []) {
     if (ps.includes('trend-pullback')) fams.push(`Simplified ${f} Value Pullbacks (+0.15×ATR zone)`);
     if (ps.includes('bos-breakout')) fams.push(`Tight 6-Bar Box (<=1.5×ATR) ${config.fractalBars || 3}-bar Swing / PDH-PDL BOS Breakouts`);
     if (ps.includes('liquidity-sweep')) fams.push('Wyckoff Liquidity Sweeps & Reclaims (<=0.5×ATR poke)');
+    if (ps.includes('dual-opt-sma50')) fams.push('Dual-ATM Option SMA 50 Resistance/Support Mirror');
     if (ps.includes('chop-condor')) fams.push('Dual-Theta-Chop Hedged Iron Condors');
     const guards = [
       config.pillars?.chopFilter !== false ? 'dead-chop squeeze filter' : '',

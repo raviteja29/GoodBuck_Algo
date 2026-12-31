@@ -42,6 +42,7 @@ export const PA_SETUP_CATALOGUE = Object.freeze([
   { key: 'trend-pullback', name: 'Trend Value Pullback (HMA 50 & HMA130/SMA50 Pocket)', side: 'both' },
   { key: 'bos-breakout', name: 'Compression Swing / PDH-PDL BOS Breakout', side: 'both' },
   { key: 'liquidity-sweep', name: 'Wyckoff Horizontal Liquidity Sweep & Reclaim', side: 'both' },
+  { key: 'dual-opt-sma50', name: 'Dual-ATM Option SMA 50 Resistance/Support Mirror', side: 'both' },
   { key: 'chop-condor', name: 'Dual-Theta-Chop Hedged Iron Condor', side: 'neutral' },
 ]);
 
@@ -220,6 +221,76 @@ export function evaluateSoldOptionHlmLifecycle({
     return { earlyStop: true, reason: 'hlm-2bar-mid-failure-cut', prevWeekFib: fib };
   }
   return { earlyStop: false, reason: 'hold', prevWeekFib: fib };
+}
+
+/**
+ * Dual-ATM Option SMA 50 Resistance / Support Mirror ('dual-opt-sma50'):
+ *  1) Sold ATM/50-OTM Option (Bottom-Left): stacked in a bearish decay downtrend
+ *     (HMA 50 < HMA 130 <= 1.04 x SMA 50), closed < 0.94 x SMA 50 two/three bars prior,
+ *     spiked up into the SMA 50 resistance zone (0.93..1.12 x SMA 50), and printed a red
+ *     rejection candle back below SMA 50 (close < open and close <= 1.01 x SMA 50).
+ *  2) Opposite ATM Option (Bottom-Right): simultaneously in a bullish structure
+ *     (HMA 50 > 0.98 x SMA 50 or HMA 50 > HMA 130) holding >= 0.96 x SMA 50 support.
+ */
+export function matchesDualOptionSma50Mirror({
+  soldOptionBars,
+  oppositeOptionBars,
+  soldIndex = soldOptionBars?.length - 1,
+  oppositeIndex = oppositeOptionBars?.length - 1,
+}) {
+  if (
+    !Array.isArray(soldOptionBars) || !Array.isArray(oppositeOptionBars)
+    || soldIndex < 3 || soldIndex >= soldOptionBars.length
+    || oppositeIndex < 3 || oppositeIndex >= oppositeOptionBars.length
+  ) {
+    return { ok: false, reason: 'insufficient-option-bars' };
+  }
+
+  const sh50Arr = computeTrendSeries(soldOptionBars, 'hma', 50);
+  const sh130Arr = computeTrendSeries(soldOptionBars, 'hma', 130);
+  const ss50Arr = computeTrendSeries(soldOptionBars, 'sma', 50);
+  const bh50Arr = computeTrendSeries(oppositeOptionBars, 'hma', 50);
+  const bh130Arr = computeTrendSeries(oppositeOptionBars, 'hma', 130);
+  const bs50Arr = computeTrendSeries(oppositeOptionBars, 'sma', 50);
+
+  const sh50 = sh50Arr[soldIndex];
+  const sh130 = sh130Arr[soldIndex];
+  const ss50 = ss50Arr[soldIndex];
+  const bh50 = bh50Arr[oppositeIndex];
+  const bh130 = bh130Arr[oppositeIndex];
+  const bs50 = bs50Arr[oppositeIndex];
+
+  if (![sh50, sh130, ss50, bh50, bh130, bs50].every(Number.isFinite) || ss50 < 25) {
+    return { ok: false, reason: 'insufficient-ma-warmup' };
+  }
+
+  const sb = soldOptionBars[soldIndex];
+  const sbPrev1 = soldOptionBars[soldIndex - 1];
+  const sbPrev2 = soldOptionBars[soldIndex - 2];
+  const sbPrev3 = soldOptionBars[soldIndex - 3];
+  const ob = oppositeOptionBars[oppositeIndex];
+
+  const sellDown = sh50 < sh130 && sh130 <= ss50 * 1.04;
+  const wasBelow = Math.min(Number(sbPrev2.close), Number(sbPrev3.close)) < ss50 * 0.94;
+  const spikeHi = Math.max(Number(sb.high ?? sb.close), Number(sbPrev1.high ?? sbPrev1.close));
+  const touchedBlueSma = spikeHi >= ss50 * 0.93 && spikeHi <= ss50 * 1.12;
+  const redReject = Number(sb.close) < Number(sb.open) && Number(sb.close) <= ss50 * 1.01;
+  if (!(sellDown && wasBelow && touchedBlueSma && redReject)) {
+    return { ok: false, reason: 'sold-sma50-rejection-not-met' };
+  }
+
+  const oppUp = bh50 > bs50 * 0.98 || bh50 > bh130;
+  const oppHeldSup = Number(ob.close) >= bs50 * 0.96;
+  if (!(oppUp && oppHeldSup)) {
+    return { ok: false, reason: 'opposite-sma50-support-not-met' };
+  }
+
+  return {
+    ok: true,
+    reason: 'dual-sma50-mirror-confirmed',
+    soldSma50: round2(ss50),
+    oppositeSma50: round2(bs50),
+  };
 }
 
 /** Build zero-lookahead GIFT NSE-session PDH/PDL and Weekly Expiry H/M/L maps. */
@@ -434,7 +505,7 @@ export function runPriceActionHma({ candles, from, to, config }) {
   const { confirmedHighAt, confirmedLowAt } = computeFractalSwings(bars, config.fractalBars || 3);
   const { pdhPdlForDay, weeklyForDay } = buildHorizontalContext(bars);
 
-  const enabledSetups = new Set(config.paSetups || ['trend-pullback', 'bos-breakout', 'liquidity-sweep']);
+  const enabledSetups = new Set(config.paSetups || ['trend-pullback', 'bos-breakout', 'liquidity-sweep', 'dual-opt-sma50']);
   const pillars = {
     chopFilter: config.pillars?.chopFilter !== false,
     knifeVeto: config.pillars?.knifeVeto !== false,

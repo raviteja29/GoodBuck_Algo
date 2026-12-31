@@ -7,6 +7,7 @@ import {
   passesSoldOptionDecayGate,
   computeSoldOptionPrevWeekFib,
   evaluateSoldOptionHlmLifecycle,
+  matchesDualOptionSma50Mirror,
 } from '../rules/priceActionHma.js';
 import { runStrategy } from '../backtest.js';
 
@@ -79,6 +80,7 @@ test('normalizeConfig validates price-action-hma defaults and catches invalid fi
   assert.equal(ok.config.risk.minStop, 115);
   assert.equal(ok.config.risk.maxStop, 220);
   assert.equal(ok.config.pillars.roomToRunGuard, false);
+  assert.ok(ok.config.paSetups.includes('dual-opt-sma50'));
   assert.ok(describeConfig(ok.config).includes('PA (HMA 50/130 + SMA 50)'));
   assert.ok(describeConfig(ok.config).includes('guarded flip'));
 
@@ -283,4 +285,34 @@ test('Master HLM-D computes PrevWk Option Fib (High/Mid/Low), vetoes Close > Pre
   });
   assert.equal(midCut.earlyStop, true);
   assert.equal(midCut.reason, 'hlm-2bar-mid-failure-cut');
+});
+
+test('matchesDualOptionSma50Mirror confirms 3-line Sold SMA 50 rejection only when Opposite ATM holds SMA 50 support', () => {
+  // Sold option decaying from 180 -> 70 (HMA 50 < HMA 130 < SMA 50), spikes up to touch SMA 50, then prints red rejection bar
+  const sold = Array.from({ length: 160 }, (_, idx) => {
+    const px = Math.max(40, 180 - idx * 0.7);
+    return { open: px + 1, high: px + 2, low: px - 2, close: px };
+  });
+  const sSma = sold.slice(-50).reduce((a, b) => a + b.close, 0) / 50;
+  // Spike bar (i - 1) touches SMA 50; current bar (i) prints red rejection below SMA 50
+  sold.push({ open: sSma * 0.80, high: sSma * 0.99, low: sSma * 0.79, close: sSma * 0.96 });
+  sold.push({ open: sSma * 0.96, high: sSma * 0.98, low: sSma * 0.82, close: sSma * 0.84 });
+
+  // Opposite ATM option in active uptrend (50 -> 155, HMA 50 > HMA 130 > SMA 50) holding above SMA 50 support
+  const oppUp = Array.from({ length: 162 }, (_, idx) => {
+    const px = 50 + idx * 0.65;
+    return { open: px - 1, high: px + 2, low: px - 2, close: px };
+  });
+  const okMirror = matchesDualOptionSma50Mirror({ soldOptionBars: sold, oppositeOptionBars: oppUp });
+  assert.equal(okMirror.ok, true);
+  assert.equal(okMirror.reason, 'dual-sma50-mirror-confirmed');
+
+  // If opposite ATM option is ALSO decaying below SMA 50 (sideways dual-theta chop), veto!
+  const oppChop = Array.from({ length: 162 }, (_, idx) => {
+    const px = Math.max(30, 150 - idx * 0.6);
+    return { open: px + 1, high: px + 2, low: px - 2, close: px };
+  });
+  const badMirror = matchesDualOptionSma50Mirror({ soldOptionBars: sold, oppositeOptionBars: oppChop });
+  assert.equal(badMirror.ok, false);
+  assert.equal(badMirror.reason, 'opposite-sma50-support-not-met');
 });

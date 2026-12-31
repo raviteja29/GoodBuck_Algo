@@ -93,7 +93,7 @@ export const DEFAULT_PA_HMA_CONFIG = Object.freeze({
   timeframe: '15minute',
   trend: { fastType: 'hma', fastPeriod: 50, slowType: 'hma', slowPeriod: 130 },
   overlay: { enabled: true, type: 'sma', period: 50 },
-  paSetups: ['trend-pullback', 'bos-breakout', 'liquidity-sweep'],
+  paSetups: ['trend-pullback', 'bos-breakout', 'liquidity-sweep', 'dual-opt-sma50'],
   pillars: { chopFilter: true, knifeVeto: true, roomToRunGuard: false, climaxCap: true },
   fractalBars: 3,
   maxDte: 5,
@@ -112,7 +112,7 @@ export const DEFAULT_PA_HMA_CONFIG = Object.freeze({
 export const STRATEGY_TYPES = [
   { key: 'level-touch', label: 'Weekly Levels', description: 'Trade touches of last week\'s high, mid and low with a trend filter.' },
   { key: 'hma-cross-pullback', label: 'Cross Pullback', description: 'Fast line crosses the slow line; enter on the pullback to the fast line.' },
-  { key: 'price-action-hma', label: 'Price Action HMA', description: 'Balanced 3-family Price Action (Value Pullbacks, BOS Breakouts, Liquidity Sweeps) with HMA 50/130 + SMA 50 & hedged weekly spreads/condors.' },
+  { key: 'price-action-hma', label: 'Price Action HMA', description: 'Balanced 4-family Price Action (Value Pullbacks, BOS Breakouts, Liquidity Sweeps, Dual-ATM Option SMA 50 Mirror) with HMA 50/130 + SMA 50 & Zerodha 2-leg weekly spreads.' },
 ];
 export const DEFAULTS_BY_TYPE = {
   'level-touch': DEFAULT_CONFIG,

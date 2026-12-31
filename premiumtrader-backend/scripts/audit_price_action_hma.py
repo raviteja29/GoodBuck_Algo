@@ -134,6 +134,7 @@ class OptionStore:
         self.by_exp_strike: dict[tuple[date, int, str], str] = {}
         self.expiries: list[date] = []
         self._cache: dict[str, dict] = {}
+        self._strict15_cache: dict[str, dict] = {}
 
         rows = conn.execute(
             "SELECT symbol, MIN(ist), MAX(ist), COUNT(*) FROM gocharting_option_bars "
@@ -205,6 +206,53 @@ class OptionStore:
     def get_contract(self, exp: date, strike: int, tp: str) -> Optional[dict]:
         sym = self.by_exp_strike.get((exp, strike, tp))
         return self.load(sym) if sym else None
+
+    def get_strict_15m_contract(self, exp: date, strike: int, tp: str) -> Optional[dict]:
+        """Load strict 15m clock-grid OHLC + HMA50/HMA130/SMA50 for Dual-ATM SMA 50 Mirror checks."""
+        sym = self.by_exp_strike.get((exp, strike, tp))
+        if not sym:
+            for d in (50, -50):
+                sym = self.by_exp_strike.get((exp, strike + d, tp))
+                if sym:
+                    break
+        if not sym:
+            return None
+        if sym in self._strict15_cache:
+            return self._strict15_cache[sym]
+        rws = self.conn.execute(
+            "SELECT ist, open, high, low, close FROM gocharting_option_bars WHERE symbol=? ORDER BY ts_ms",
+            (sym,),
+        ).fetchall()
+        buckets: dict[str, list[float]] = {}
+        order: list[str] = []
+        for ist, o, h, lw, c in rws:
+            s = str(ist)
+            if s.endswith("15:30") or not ("09:15" <= s[11:16] <= "15:29"):
+                continue
+            hh, mm = int(s[11:13]), int(s[14:16])
+            b_key = f"{s[:11]}{hh:02d}:{(mm // 15) * 15:02d}"
+            fo = float(o) if o is not None else float(c)
+            fh = float(h) if h is not None else float(c)
+            fl = float(lw) if lw is not None else float(c)
+            fc = float(c)
+            if b_key not in buckets:
+                buckets[b_key] = [fo, fh, fl, fc]
+                order.append(b_key)
+            else:
+                prev = buckets[b_key]
+                prev[1] = max(prev[1], fh)
+                prev[2] = min(prev[2], fl)
+                prev[3] = fc
+        op = [buckets[k][0] for k in order]
+        hi = [buckets[k][1] for k in order]
+        lo = [buckets[k][2] for k in order]
+        cl = [buckets[k][3] for k in order]
+        self._strict15_cache[sym] = {
+            "sym": sym, "ist": order, "idx": {t: i for i, t in enumerate(order)},
+            "o": op, "h": hi, "l": lo, "c": cl,
+            "h50": hma(cl, 50), "h130": hma(cl, 130), "s50": sma(cl, 50),
+        }
+        return self._strict15_cache[sym]
 
     def resolve_liquid_leg(self, exp: date, strike: int, tp: str, ist: str) -> tuple[Optional[dict], int, Optional[dict]]:
         """Resolve contract at `strike` (falling back +-50 only if the exact strike symbol is absent from the historical DB archive, never shifting into an ITM bar fallback)."""
@@ -503,7 +551,71 @@ def generate_candidate_events(ctx: dict) -> list[dict]:
                     "atr": atr, "spot": sp, "exp": exp, "dte": dte,
                 })
 
-    return sorted(events, key=lambda x: (x["ist"], 0 if x["kind"] == "directional" else 1))
+    # Family 4 (Option B Lock): Dual-ATM Option SMA 50 Resistance / Support Mirror ('dual-opt-sma50')
+    last_dual_i = -99
+    for i in range(135, n):
+        if i - last_dual_i < 4:
+            continue
+        ist, o, h, lw, cl = bars[i]
+        hm = ist[11:16]
+        if not ("09:30" <= hm <= "14:45"):
+            continue
+        d_str = ist[:10]
+        if not ("2024-01-01" <= d_str <= "2026-12-31"):
+            continue
+        atr = atr14[i]
+        if not atr or atr <= 0 or (h - lw) > 2.2 * atr:
+            continue
+        ne = store.nearest_expiry(d_str, min_dte=1, max_dte=5)
+        if not ne:
+            continue
+        exp, dte = ne
+        sp = spot_at(ist)
+        if not sp:
+            continue
+        atm = int(round(sp / 50.0) * 50)
+        ce_c = store.get_strict_15m_contract(exp, atm, "CE")
+        pe_c = store.get_strict_15m_contract(exp, atm, "PE")
+        if not ce_c or not pe_c:
+            continue
+        ci = ce_c["idx"].get(ist)
+        pi = pe_c["idx"].get(ist)
+        if ci is None or pi is None or ci < 3 or pi < 3:
+            continue
+        for side, sell_c, si, buy_c, bi in (("S", ce_c, ci, pe_c, pi), ("L", pe_c, pi, ce_c, ci)):
+            sh50, sh130, ss50 = sell_c["h50"][si], sell_c["h130"][si], sell_c["s50"][si]
+            bh50, bh130, bs50 = buy_c["h50"][bi], buy_c["h130"][bi], buy_c["s50"][bi]
+            if None in (sh50, sh130, ss50, bh50, bh130, bs50) or ss50 < 25.0:
+                continue
+            sell_down = sh50 < sh130 <= ss50 * 1.04
+            was_below = min(sell_c["c"][si - 2], sell_c["c"][si - 3]) < ss50 * 0.94
+            spike_hi = max(sell_c["h"][si], sell_c["h"][si - 1])
+            touched_blue_sma = ss50 * 0.93 <= spike_hi <= ss50 * 1.12
+            red_reject = (sell_c["c"][si] < sell_c["o"][si]) and (sell_c["c"][si] <= ss50 * 1.01)
+            if not (sell_down and was_below and touched_blue_sma and red_reject):
+                continue
+            opp_up = (bh50 > bs50 * 0.98) or (bh50 > bh130)
+            opp_held_sup = buy_c["c"][bi] >= bs50 * 0.96
+            if not (opp_up and opp_held_sup):
+                continue
+            last_dual_i = i
+            eff_risk = max(115.0, min(210.0, round(1.5 * atr, 2)))
+            stop_px = (cl - eff_risk) if side == "L" else (cl + eff_risk)
+            events.append({
+                "kind": "directional", "i": i, "ist": ist, "side": side,
+                "family": "dual-opt-sma50", "label": "Dual ATM SMA50 Res/Sup Mirror",
+                "gift_entry": cl, "stop_px": stop_px, "risk": eff_risk, "atr": atr,
+                "spot": sp, "exp": exp, "dte": dte,
+            })
+            break
+
+    return sorted(
+        events,
+        key=lambda x: (
+            x["i"],
+            0 if x["kind"] == "directional" and x["family"] == "trend-pullback" else (1 if x["kind"] == "directional" else 2),
+        ),
+    )
 
 
 def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict], dict[str, float]]:
