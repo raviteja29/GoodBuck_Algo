@@ -746,6 +746,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
         cur_sold_pwl = cur_fib_s[2] if cur_fib_s else 0.0
         min_sold_c = s0["c"]
         bars_held = 0
+        saw_vac_spike = False
         cur_hedge_px = l0["c"]
         flipped = False
         adj_on = False
@@ -813,6 +814,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 cur_sold_pwl = nfib_s[2] if nfib_s else 0.0
                                 min_sold_c = nsb["c"]
                                 bars_held = 0
+                                saw_vac_spike = False
                                 cur_hedge_px = nlb["c"]
                                 flipped = True
                                 did_def_flip = True
@@ -875,6 +877,15 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
             tot_cred = init_cred + adj_cred
             tot_deb = deb1 + deb2
             ex_ist, ex_deb, ex_gift = t_ist, tot_deb, kcl
+
+            # 2-Step Post-Spike Rubber-Band Snapback Take-Profit:
+            # If a prior bar printed a sudden no-PA vacuum spike (Option HMA 50 < PrevWk Low & High >= 0.98 * PrevWk Mid),
+            # do NOT panic on Bar 1 — exit into profit as soon as the rubber-band snaps spread debit <= 0.72 * tot_cred!
+            if saw_vac_spike and not adj_on and tot_deb <= 0.72 * tot_cred:
+                rsn = "post_spike_snapback_tp"
+                break
+            if cur_fib_s is not None and sb["h50"] is not None and sb["h50"] < cur_fib_s[2] and sb["h"] >= cur_fib_s[1] * 0.98:
+                saw_vac_spike = True
 
             if tot_deb <= 0.08 * tot_cred:
                 rsn = "92%_credit_decay"
@@ -1038,6 +1049,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 cur_sold_pwl = nfib_s[2] if nfib_s else 0.0
                                 min_sold_c = nsb["c"]
                                 bars_held = 0
+                                saw_vac_spike = False
                                 cur_hedge_px = nlb["c"]
                                 flipped = True
                                 did_flip = True

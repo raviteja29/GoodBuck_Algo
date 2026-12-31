@@ -170,13 +170,17 @@ export function passesSoldOptionDecayGate(optionBars, atIndex = optionBars?.leng
 }
 
 /**
- * Master HLM-D In-Trade Sold-Option Fib Lifecycle Guard (0% Low Support Defense + 50% Mid F5 Failure Exit):
+ * Master HLM-D In-Trade Sold-Option Fib Lifecycle Guard
+ * (0% Low Support Defense + 50% Mid F5 Failure Exit + 2-Step Vacuum-Spike Snapback Take-Profit):
  *  - Rule A (0% Low Unbroken-Support Cut): If >= 16 bars (4 hrs) pass and the sold option has still
  *    never closed below PrevWk Low (proving Low held as buyer support), exit/flip early at -0.45R
  *    when GIFT crosses against GIFT HMA 50 and Sold Close > 1.03 x Option SMA 50.
  *  - Rule B (50% Mid F5 2-Bar Failure Exit): If an option that had decayed < 0.95 x PrevWk Mid
  *    reverses and prints 2 consecutive 15m closes > PrevWk Mid with Option HMA 50 rising while GIFT
  *    crosses against GIFT HMA 50 (>= 0.45R adverse), exit/flip immediately before a full -1.05R squeeze.
+ *  - Rule C (2-Step Vacuum-Spike Snapback Take-Profit): When a prior open bar printed a sudden no-PA
+ *    vacuum spike (Option HMA 50 < PrevWk Low while Option High >= 0.98 x PrevWk Mid), do NOT panic-buy
+ *    on Bar 1; exit cleanly into profit as soon as the rubber-band snapback pulls spreadDebit <= 0.72 x spreadCredit.
  */
 export function evaluateSoldOptionHlmLifecycle({
   optionBars,
@@ -189,16 +193,35 @@ export function evaluateSoldOptionHlmLifecycle({
   spreadDebit = 0,
 }) {
   if (!Array.isArray(optionBars) || !optionBars.length || entryIndex < 0 || atIndex <= entryIndex || atIndex >= optionBars.length) {
-    return { earlyStop: false, reason: 'hold', prevWeekFib: null };
+    return { earlyStop: false, takeProfit: false, reason: 'hold', prevWeekFib: null };
   }
   const fib = prevWeekFib !== undefined
     ? prevWeekFib
     : computeSoldOptionPrevWeekFib(optionBars, expiryDate, entryIndex);
-  if (!fib || !giftAgainstHma50 || !(spreadCredit > 0) || (spreadDebit - spreadCredit) < 0.45 * spreadCredit) {
-    return { earlyStop: false, reason: 'hold', prevWeekFib: fib };
+  if (!fib || !(spreadCredit > 0)) {
+    return { earlyStop: false, takeProfit: false, reason: 'hold', prevWeekFib: fib };
   }
 
   const h50 = computeTrendSeries(optionBars, 'hma', 50);
+
+  // Rule C: 2-Step Post-Spike Rubber-Band Snapback Take-Profit (prior bar had HMA 50 < Low & High >= 0.98 * Mid)
+  let sawPriorVacuumSpike = false;
+  for (let j = entryIndex + 1; j < atIndex; j += 1) {
+    const hj = h50[j];
+    const barHi = Number(optionBars[j]?.high ?? optionBars[j]?.close);
+    if (Number.isFinite(hj) && hj < fib.low && Number.isFinite(barHi) && barHi >= fib.mid * 0.98) {
+      sawPriorVacuumSpike = true;
+      break;
+    }
+  }
+  if (sawPriorVacuumSpike && spreadDebit <= 0.72 * spreadCredit) {
+    return { earlyStop: true, takeProfit: true, reason: 'hlm-post-spike-snapback-tp', prevWeekFib: fib };
+  }
+
+  if (!giftAgainstHma50 || (spreadDebit - spreadCredit) < 0.45 * spreadCredit) {
+    return { earlyStop: false, takeProfit: false, reason: 'hold', prevWeekFib: fib };
+  }
+
   const s50 = computeTrendSeries(optionBars, 'sma', 50);
   const curClose = Number(optionBars[atIndex]?.close);
   const prevClose = atIndex >= 1 ? Number(optionBars[atIndex - 1]?.close) : NaN;
@@ -214,13 +237,13 @@ export function evaluateSoldOptionHlmLifecycle({
   }
 
   if (barsHeld >= 16 && minClose >= fib.low && Number.isFinite(curSma) && curClose > curSma * 1.03) {
-    return { earlyStop: true, reason: 'hlm-unbroken-low-support-cut', prevWeekFib: fib };
+    return { earlyStop: true, takeProfit: false, reason: 'hlm-unbroken-low-support-cut', prevWeekFib: fib };
   }
   const h50Rising = Number.isFinite(curH50) && Number.isFinite(prevH50) && curH50 > prevH50;
   if (minClose < fib.mid * 0.95 && Number.isFinite(prevClose) && prevClose > fib.mid && curClose > fib.mid && h50Rising) {
-    return { earlyStop: true, reason: 'hlm-2bar-mid-failure-cut', prevWeekFib: fib };
+    return { earlyStop: true, takeProfit: false, reason: 'hlm-2bar-mid-failure-cut', prevWeekFib: fib };
   }
-  return { earlyStop: false, reason: 'hold', prevWeekFib: fib };
+  return { earlyStop: false, takeProfit: false, reason: 'hold', prevWeekFib: fib };
 }
 
 /**

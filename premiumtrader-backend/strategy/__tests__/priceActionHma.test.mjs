@@ -316,3 +316,38 @@ test('matchesDualOptionSma50Mirror confirms 3-line Sold SMA 50 rejection only wh
   assert.equal(badMirror.ok, false);
   assert.equal(badMirror.reason, 'opposite-sma50-support-not-met');
 });
+
+test('2-Step Post-Spike Snapback Take-Profit holds Bar 1 of a vacuum spike (HMA50 < Low -> High >= Mid) and banks profit on the snapback', () => {
+  const fib = { high: 200, mid: 140, low: 80 };
+  // Decaying option series dragging HMA 50 well below PrevWk Low (80) down toward ~35
+  const optBars = Array.from({ length: 80 }, (_, idx) => {
+    const px = Math.max(28, 120 - idx * 1.3);
+    return { open: px + 1, high: px + 2, low: px - 1, close: px };
+  });
+  const entryIdx = 55;
+  // Sudden Bar-1 no-PA vacuum spike touching PrevWk Mid (high = 148 >= 0.98 * 140) while HMA 50 (~30) < Low (80)
+  optBars.push({ open: 30, high: 148, low: 29, close: 105 });
+  const onBar1 = evaluateSoldOptionHlmLifecycle({
+    optionBars: optBars,
+    entryIndex: entryIdx,
+    prevWeekFib: fib,
+    giftAgainstHma50: false,
+    spreadCredit: 90,
+    spreadDebit: 92,
+  });
+  assert.equal(onBar1.earlyStop, false, 'must NOT panic-exit on Bar 1 of the vacuum spike');
+
+  // Subsequent rubber-band snapback pulls spreadDebit back into profit (35 <= 0.72 * 90 = 64.8) -> bank profit before Wave 2!
+  optBars.push({ open: 102, high: 104, low: 36, close: 40 });
+  const onSnapback = evaluateSoldOptionHlmLifecycle({
+    optionBars: optBars,
+    entryIndex: entryIdx,
+    prevWeekFib: fib,
+    giftAgainstHma50: false,
+    spreadCredit: 90,
+    spreadDebit: 35,
+  });
+  assert.equal(onSnapback.earlyStop, true);
+  assert.equal(onSnapback.takeProfit, true);
+  assert.equal(onSnapback.reason, 'hlm-post-spike-snapback-tp');
+});
