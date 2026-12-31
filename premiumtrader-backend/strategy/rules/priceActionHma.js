@@ -54,19 +54,88 @@ export const PA_INSTRUMENT_MODES = Object.freeze([
 ]);
 
 /**
- * E1 3-Line Sold-Option Decay Gate (15m Sold Option Chart: HMA 50 + HMA 130 + SMA 50):
- *  1) Sold strike close must sit <= 1.03 x Option SMA 50 (2-day theta ceiling).
- *  2) Never sell an option whose 3 lines are stacked in an active rising uptrend
- *     (HMA 50 > HMA 130 >= 0.98 x SMA 50 with HMA 50 rising), because a dip to SMA 50
- *     inside an active bull stack is bullish option support rather than true decay.
+ * Compute Previous Expiry-Week Fibonacci Box (100% High, 50% Mid, 0% Low) on the Sold Option Contract.
+ * Mirrors GIFT NIFTY's expiry-cycle Fib:
+ *  - For Tuesday expiry, lays Fib on previous completed Wednesday -> Tuesday option bars.
+ *  - For Thursday expiry, lays Fib on previous completed Friday -> Thursday option bars.
  *
- * @param {Array<{close:number}>} optionBars  15m closed candles of the sold strike
- * @param {number} [atIndex]                  bar index to evaluate (defaults to last bar)
- * @returns {{ ok:boolean, close:number|null, hma50:number|null, hma130:number|null, sma50:number|null, reason:string }}
+ * @param {Array<{time?:string|number, ts?:number, high:number, low:number, close:number}>} optionBars
+ * @param {string} [expiryDate]  optional YYYY-MM-DD expiry of the contract
+ * @param {number} [atIndex]     bar index being evaluated (ensures zero lookahead)
+ * @returns {{ high:number, mid:number, low:number, barsCount:number, fromExpiry:string, toExpiry:string } | null}
  */
-export function passesSoldOptionDecayGate(optionBars, atIndex = optionBars?.length - 1) {
+export function computeSoldOptionPrevWeekFib(optionBars, expiryDate = null, atIndex = optionBars?.length - 1) {
+  if (!Array.isArray(optionBars) || optionBars.length < 5 || atIndex < 0) return null;
+  const maxIdx = Math.min(atIndex, optionBars.length - 1);
+  const barTs = (b) => {
+    if (Number.isFinite(b?.ts)) return b.ts;
+    if (b?.time != null) {
+      const d = parseCandleTime(b.time);
+      return d && Number.isFinite(d.getTime()) ? d.getTime() : NaN;
+    }
+    return NaN;
+  };
+  const lastTs = barTs(optionBars[maxIdx]);
+  if (!Number.isFinite(lastTs)) return null;
+  const firstTs = barTs(optionBars[0]);
+  if (!Number.isFinite(firstTs)) return null;
+
+  const evalDay = istDate(lastTs);
+  const startLookup = isoDate(new Date(firstTs - 21 * DAY_MS));
+  const endLookup = expiryDate || isoDate(new Date(lastTs + 14 * DAY_MS));
+  const expiries = expiryDates(startLookup, endLookup);
+  const refDay = expiryDate || expiries.find((e) => e >= evalDay) || evalDay;
+  const prevExps = expiries.filter((e) => e < refDay);
+  if (prevExps.length < 2) return null;
+
+  const fromExpiry = prevExps.at(-2);
+  const toExpiry = prevExps.at(-1);
+  let high = -Infinity;
+  let low = Infinity;
+  let barsCount = 0;
+
+  for (let k = 0; k <= maxIdx; k += 1) {
+    const b = optionBars[k];
+    const ts = barTs(b);
+    if (!Number.isFinite(ts)) continue;
+    const d = istDate(ts);
+    if (d > fromExpiry && d <= toExpiry) {
+      const bh = Number(b.high ?? b.close);
+      const bl = Number(b.low ?? b.close);
+      if (Number.isFinite(bh) && Number.isFinite(bl)) {
+        high = Math.max(high, bh);
+        low = Math.min(low, bl);
+        barsCount += 1;
+      }
+    }
+  }
+  if (barsCount < 5 || !Number.isFinite(high) || !Number.isFinite(low)) return null;
+  return {
+    high: round2(high),
+    mid: round2((high + low) / 2),
+    low: round2(low),
+    barsCount,
+    fromExpiry,
+    toExpiry,
+  };
+}
+
+/**
+ * E1 + Master HLM-D Sold-Option Entry Gate (15m Sold Option Chart: HMA 50 + HMA 130 + SMA 50 + PrevWk Fib):
+ *  1) Sold strike close must sit <= 1.03 x Option SMA 50 (2-day theta ceiling).
+ *  2) E1 3-Line Bull-Stack Veto: Never sell an option whose 3 lines are stacked in an active
+ *     rising uptrend (HMA 50 > HMA 130 >= 0.98 x SMA 50 with HMA 50 rising).
+ *  3) Master HLM-D 100% High Veto: When prior-expiry-week Fib exists, never sell an option
+ *     trading above last week's High (Close > PrevWk High).
+ *
+ * @param {Array<{close:number, high?:number, low?:number, time?:string|number, ts?:number}>} optionBars
+ * @param {number} [atIndex]                  bar index to evaluate (defaults to last bar)
+ * @param {{ expiryDate?: string, prevWeekFib?: {high:number,mid:number,low:number}|null }} [opts]
+ * @returns {{ ok:boolean, close:number|null, hma50:number|null, hma130:number|null, sma50:number|null, prevWeekFib:object|null, reason:string }}
+ */
+export function passesSoldOptionDecayGate(optionBars, atIndex = optionBars?.length - 1, opts = {}) {
   if (!Array.isArray(optionBars) || !optionBars.length || atIndex < 0 || atIndex >= optionBars.length) {
-    return { ok: false, close: null, hma50: null, hma130: null, sma50: null, reason: 'no-option-bars' };
+    return { ok: false, close: null, hma50: null, hma130: null, sma50: null, prevWeekFib: null, reason: 'no-option-bars' };
   }
   const h50 = computeTrendSeries(optionBars, 'hma', 50);
   const h130 = computeTrendSeries(optionBars, 'hma', 130);
@@ -75,21 +144,82 @@ export function passesSoldOptionDecayGate(optionBars, atIndex = optionBars?.leng
   const sma = s50[atIndex];
   const fast = h50[atIndex];
   const slow = h130[atIndex];
+  const fib = opts?.prevWeekFib !== undefined
+    ? opts.prevWeekFib
+    : computeSoldOptionPrevWeekFib(optionBars, opts?.expiryDate || null, atIndex);
+
   if (!Number.isFinite(c) || !Number.isFinite(sma)) {
-    return { ok: false, close: Number.isFinite(c) ? c : null, hma50: fast ?? null, hma130: slow ?? null, sma50: sma ?? null, reason: 'insufficient-sma50-history' };
+    return { ok: false, close: Number.isFinite(c) ? c : null, hma50: fast ?? null, hma130: slow ?? null, sma50: sma ?? null, prevWeekFib: fib, reason: 'insufficient-sma50-history' };
   }
   if (c > sma * 1.03) {
-    return { ok: false, close: c, hma50: fast ?? null, hma130: slow ?? null, sma50: sma, reason: 'above-option-sma50' };
+    return { ok: false, close: c, hma50: fast ?? null, hma130: slow ?? null, sma50: sma, prevWeekFib: fib, reason: 'above-option-sma50' };
   }
   if (Number.isFinite(fast) && Number.isFinite(slow)) {
     const prevFast = atIndex >= 1 ? h50[atIndex - 1] : null;
     const h50Rising = Number.isFinite(prevFast) && fast > prevFast;
     const bullStack = fast > slow && slow >= sma * 0.98 && h50Rising;
     if (bullStack) {
-      return { ok: false, close: c, hma50: fast, hma130: slow, sma50: sma, reason: 'option-bull-stack-support-veto' };
+      return { ok: false, close: c, hma50: fast, hma130: slow, sma50: sma, prevWeekFib: fib, reason: 'option-bull-stack-support-veto' };
     }
   }
-  return { ok: true, close: c, hma50: fast ?? null, hma130: slow ?? null, sma50: sma, reason: 'decay-confirmed' };
+  if (fib && Number.isFinite(fib.high) && c > fib.high) {
+    return { ok: false, close: c, hma50: fast ?? null, hma130: slow ?? null, sma50: sma, prevWeekFib: fib, reason: 'above-prev-week-option-high' };
+  }
+  return { ok: true, close: c, hma50: fast ?? null, hma130: slow ?? null, sma50: sma, prevWeekFib: fib, reason: 'decay-confirmed' };
+}
+
+/**
+ * Master HLM-D In-Trade Sold-Option Fib Lifecycle Guard (0% Low Support Defense + 50% Mid F5 Failure Exit):
+ *  - Rule A (0% Low Unbroken-Support Cut): If >= 16 bars (4 hrs) pass and the sold option has still
+ *    never closed below PrevWk Low (proving Low held as buyer support), exit/flip early at -0.45R
+ *    when GIFT crosses against GIFT HMA 50 and Sold Close > 1.03 x Option SMA 50.
+ *  - Rule B (50% Mid F5 2-Bar Failure Exit): If an option that had decayed < 0.95 x PrevWk Mid
+ *    reverses and prints 2 consecutive 15m closes > PrevWk Mid with Option HMA 50 rising while GIFT
+ *    crosses against GIFT HMA 50 (>= 0.45R adverse), exit/flip immediately before a full -1.05R squeeze.
+ */
+export function evaluateSoldOptionHlmLifecycle({
+  optionBars,
+  entryIndex,
+  atIndex = optionBars?.length - 1,
+  expiryDate = null,
+  prevWeekFib = undefined,
+  giftAgainstHma50 = false,
+  spreadCredit = 0,
+  spreadDebit = 0,
+}) {
+  if (!Array.isArray(optionBars) || !optionBars.length || entryIndex < 0 || atIndex <= entryIndex || atIndex >= optionBars.length) {
+    return { earlyStop: false, reason: 'hold', prevWeekFib: null };
+  }
+  const fib = prevWeekFib !== undefined
+    ? prevWeekFib
+    : computeSoldOptionPrevWeekFib(optionBars, expiryDate, entryIndex);
+  if (!fib || !giftAgainstHma50 || !(spreadCredit > 0) || (spreadDebit - spreadCredit) < 0.45 * spreadCredit) {
+    return { earlyStop: false, reason: 'hold', prevWeekFib: fib };
+  }
+
+  const h50 = computeTrendSeries(optionBars, 'hma', 50);
+  const s50 = computeTrendSeries(optionBars, 'sma', 50);
+  const curClose = Number(optionBars[atIndex]?.close);
+  const prevClose = atIndex >= 1 ? Number(optionBars[atIndex - 1]?.close) : NaN;
+  const curSma = s50[atIndex];
+  const curH50 = h50[atIndex];
+  const prevH50 = atIndex >= 1 ? h50[atIndex - 1] : null;
+  const barsHeld = atIndex - entryIndex;
+
+  let minClose = Infinity;
+  for (let k = entryIndex; k <= atIndex; k += 1) {
+    const ck = Number(optionBars[k]?.close);
+    if (Number.isFinite(ck)) minClose = Math.min(minClose, ck);
+  }
+
+  if (barsHeld >= 16 && minClose >= fib.low && Number.isFinite(curSma) && curClose > curSma * 1.03) {
+    return { earlyStop: true, reason: 'hlm-unbroken-low-support-cut', prevWeekFib: fib };
+  }
+  const h50Rising = Number.isFinite(curH50) && Number.isFinite(prevH50) && curH50 > prevH50;
+  if (minClose < fib.mid * 0.95 && Number.isFinite(prevClose) && prevClose > fib.mid && curClose > fib.mid && h50Rising) {
+    return { earlyStop: true, reason: 'hlm-2bar-mid-failure-cut', prevWeekFib: fib };
+  }
+  return { earlyStop: false, reason: 'hold', prevWeekFib: fib };
 }
 
 /** Build zero-lookahead GIFT NSE-session PDH/PDL and Weekly Expiry H/M/L maps. */

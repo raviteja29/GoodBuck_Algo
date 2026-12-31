@@ -2,7 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeNseATRSeries, computeFractalSwings } from '../indicators.js';
 import { DEFAULT_PA_HMA_CONFIG, normalizeConfig, describeConfig } from '../config.js';
-import { runPriceActionHma, passesSoldOptionDecayGate } from '../rules/priceActionHma.js';
+import {
+  runPriceActionHma,
+  passesSoldOptionDecayGate,
+  computeSoldOptionPrevWeekFib,
+  evaluateSoldOptionHlmLifecycle,
+} from '../rules/priceActionHma.js';
 import { runStrategy } from '../backtest.js';
 
 function makeGiftCandles({ from = '2026-05-04', days = 55, seed = 19 } = {}) {
@@ -187,4 +192,95 @@ test('E1 passesSoldOptionDecayGate confirms decaying options and vetoes rising H
     assert.equal(checkBull.ok, false);
     assert.equal(checkBull.reason, 'option-bull-stack-support-veto');
   }
+});
+
+test('Master HLM-D computes PrevWk Option Fib (High/Mid/Low), vetoes Close > PrevWk High, and triggers Low-support & F5 2-bar Mid-failure cuts', () => {
+  // Build 3 weeks of timestamped 15m option bars for expiry Tuesday 2026-06-16:
+  // Prev completed expiry week = Wed 2026-06-03 .. Tue 2026-06-09 (High=200, Low=100, Mid=150)
+  const bars = [];
+  const addDay = (ymd, basePx, hiAdd = 4, loSub = 4) => {
+    for (let k = 0; k < 10; k += 1) {
+      const hh = String(9 + Math.floor((15 + k * 15) / 60)).padStart(2, '0');
+      const mm = String((15 + k * 15) % 60).padStart(2, '0');
+      bars.push({
+        time: `${ymd}T${hh}:${mm}:00+05:30`,
+        open: basePx,
+        high: basePx + hiAdd,
+        low: basePx - loSub,
+        close: basePx,
+      });
+    }
+  };
+  // Warmup week (2026-05-27..2026-06-02)
+  ['2026-05-27', '2026-05-28', '2026-05-29', '2026-06-01', '2026-06-02'].forEach((d) => addDay(d, 180));
+  // Previous expiry week (Wed 2026-06-03 .. Tue 2026-06-09): set exact High=200, Low=100 -> Mid=150
+  addDay('2026-06-03', 190, 10, 5); // High = 200
+  addDay('2026-06-04', 160, 5, 5);
+  addDay('2026-06-05', 140, 5, 5);
+  addDay('2026-06-08', 120, 5, 5);
+  addDay('2026-06-09', 105, 5, 5); // Low = 100
+
+  // Current expiry week (Wed 2026-06-10 onwards for Tue 2026-06-16 expiry)
+  addDay('2026-06-10', 110, 3, 3);
+  const fib = computeSoldOptionPrevWeekFib(bars, '2026-06-16');
+  assert.ok(fib, 'expected valid prior-expiry-week Fib');
+  assert.equal(fib.high, 200);
+  assert.equal(fib.low, 100);
+  assert.equal(fib.mid, 150);
+
+  // 1) Entry Veto when Sold Close > PrevWk High (205 > 200), even if artificial SMA 50 were higher
+  const aboveHigh = passesSoldOptionDecayGate(
+    [...bars.slice(0, -1), { ...bars.at(-1), close: 205 }],
+    bars.length - 1,
+    { prevWeekFib: { high: 95, mid: 80, low: 65 } },
+  );
+  // Note: with close=110 (from bars) or 205: test explicit prevWeekFib high=95 while close=105 <= 1.03*SMA50 (~115)
+  const highVetoBars = [...bars];
+  highVetoBars[highVetoBars.length - 1] = { ...highVetoBars.at(-1), close: 105 };
+  const vetoRes = passesSoldOptionDecayGate(highVetoBars, highVetoBars.length - 1, {
+    prevWeekFib: { high: 102, mid: 85, low: 68 },
+  });
+  assert.equal(vetoRes.ok, false);
+  assert.equal(vetoRes.reason, 'above-prev-week-option-high');
+  assert.ok(aboveHigh);
+
+  // 2) Rule A: Unbroken PrevWk Low Support Cut after >= 16 bars above Low (100) + >1.03*SMA50 + >=0.45R loss
+  const entryIdx = bars.length - 1;
+  const lowHoldBars = [...bars];
+  for (let s = 1; s <= 17; s += 1) {
+    lowHoldBars.push({
+      time: `2026-06-11T${String(9 + Math.floor((15 + s * 15) / 60)).padStart(2, '0')}:${String((15 + s * 15) % 60).padStart(2, '0')}:00+05:30`,
+      open: 108,
+      high: 132,
+      low: 104,
+      close: s === 17 ? 130 : 108,
+    });
+  }
+  const lowCut = evaluateSoldOptionHlmLifecycle({
+    optionBars: lowHoldBars,
+    entryIndex: entryIdx,
+    expiryDate: '2026-06-16',
+    giftAgainstHma50: true,
+    spreadCredit: 70,
+    spreadDebit: 105,
+  });
+  assert.equal(lowCut.earlyStop, true);
+  assert.equal(lowCut.reason, 'hlm-unbroken-low-support-cut');
+
+  // 3) Rule B: F5 2-Bar Acceptance > PrevWk Mid (150) + Rising Option HMA 50 after dipping < 0.95*Mid
+  const midFailBars = [...bars];
+  const eIdx2 = midFailBars.length - 1;
+  midFailBars.push({ time: '2026-06-11T09:30:00+05:30', open: 95, high: 98, low: 90, close: 92 });
+  midFailBars.push({ time: '2026-06-11T09:45:00+05:30', open: 120, high: 158, low: 118, close: 155 });
+  midFailBars.push({ time: '2026-06-11T10:00:00+05:30', open: 155, high: 166, low: 153, close: 162 });
+  const midCut = evaluateSoldOptionHlmLifecycle({
+    optionBars: midFailBars,
+    entryIndex: eIdx2,
+    expiryDate: '2026-06-16',
+    giftAgainstHma50: true,
+    spreadCredit: 70,
+    spreadDebit: 106,
+  });
+  assert.equal(midCut.earlyStop, true);
+  assert.equal(midCut.reason, 'hlm-2bar-mid-failure-cut');
 });

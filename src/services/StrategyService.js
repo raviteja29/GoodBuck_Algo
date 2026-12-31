@@ -112,7 +112,7 @@ export function describeInWords(config, setupCatalogue = []) {
     ].filter(Boolean);
     const modeWords = {
       index: 'executed directly on Index / Futures points.',
-      'credit-spread': `executed as pure 2-leg Zerodha-compliant ${config.spread?.width || 300}-pt hedged Credit Spreads (50-OTM short leg <= 1.03×Option SMA 50 with E1 3-line Option Bull-Stack Veto, ~${config.spread?.credit ?? 85} pts base credit, zero Condor exposure margin).`,
+      'credit-spread': `executed as pure 2-leg Zerodha-compliant ${config.spread?.width || 300}-pt hedged Credit Spreads (50-OTM short leg <= 1.03×Option SMA 50 with E1 3-line Option Bull-Stack Veto & Master HLM-D Prev-Week Option Fib lifecycle: <=PrevWk High ceiling, 16-bar unbroken PrevWk Low support cut, and F5 2-bar >PrevWk Mid + rising Option HMA 50 reversal exit; ~${config.spread?.credit ?? 85} pts base credit, zero Condor exposure margin).`,
       'condor-adjusted': `executed as ${config.spread?.width || 300}-pt hedged Credit Spreads that dynamically add an opposing 300w wing (converting into a zero-extra-margin Iron Condor) on +0.85R favorable moves.`,
       'ironfly-defend': `executed as ${config.spread?.width || 300}-pt hedged Credit Spreads that defend challenged (-0.55R) positions by converting into a centered Iron Fly to double theta credit.`,
       'adaptive-hedged': 'routed adaptively by DTE & velocity: 200-pt Debit Spreads on DTE>=4 momentum setups and 300-pt Hedged Credit Spreads on value/sweep & DTE 1-3 setups.',

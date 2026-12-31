@@ -162,6 +162,15 @@ class OptionStore:
                     self.by_exp_strike[key] = sym
                     exp_set.add(ed)
         self.expiries = sorted(exp_set)
+        self.prev_exp_win: dict[date, tuple[str, str]] = {}
+        self._fib_cache: dict[tuple[str, date], Optional[tuple[float, float, float]]] = {}
+        for idx_e, e_cur in enumerate(self.expiries):
+            if idx_e >= 2:
+                self.prev_exp_win[e_cur] = (self.expiries[idx_e - 2].strftime("%Y-%m-%d"), self.expiries[idx_e - 1].strftime("%Y-%m-%d"))
+            elif idx_e == 1:
+                self.prev_exp_win[e_cur] = ((self.expiries[0] - timedelta(days=7)).strftime("%Y-%m-%d"), self.expiries[0].strftime("%Y-%m-%d"))
+            else:
+                self.prev_exp_win[e_cur] = ((e_cur - timedelta(days=14)).strftime("%Y-%m-%d"), (e_cur - timedelta(days=7)).strftime("%Y-%m-%d"))
 
     def nearest_expiry(self, day_str: str, min_dte: int = 1, max_dte: int = 9) -> Optional[tuple[date, int]]:
         d_obj = datetime.strptime(day_str, "%Y-%m-%d").date()
@@ -226,13 +235,32 @@ class OptionStore:
         return {
             "i": i, "ist": contract["ist"][i],
             "o": contract["o"][i], "h": contract["h"][i], "l": contract["l"][i], "c": contract["c"][i],
+            "prev_c": contract["c"][i - 1] if i >= 1 else None,
             "h50": contract["h50"][i], "h130": contract["h130"][i], "s50": contract["s50"][i],
             "h50_prev": contract["h50"][i - 1] if i >= 1 else None,
         }
 
+    def prev_week_fib(self, contract: Optional[dict], exp: date) -> Optional[tuple[float, float, float]]:
+        """Previous completed weekly expiry Fib (100% High, 50% Mid, 0% Low) on the option contract."""
+        if not contract or exp not in self.prev_exp_win:
+            return None
+        key = (contract["sym"], exp)
+        if key in self._fib_cache:
+            return self._fib_cache[key]
+        w_after, w_upto = self.prev_exp_win[exp]
+        ists, hi, lo = contract["ist"], contract["h"], contract["l"]
+        idxs = [i for i, t in enumerate(ists) if w_after < t[:10] <= w_upto]
+        if len(idxs) < 5:
+            self._fib_cache[key] = None
+            return None
+        pwh = max(hi[i] for i in idxs)
+        pwl = min(lo[i] for i in idxs)
+        self._fib_cache[key] = (pwh, 0.5 * (pwh + pwl), pwl)
+        return self._fib_cache[key]
+
     @staticmethod
-    def passes_e1_decay_gate(bar: Optional[dict]) -> bool:
-        """E1 3-Line Sold-Option Decay Gate: Close <= 1.03*SMA50 AND NOT in a rising HMA50 > HMA130 >= 0.98*SMA50 bull stack."""
+    def passes_e1_decay_gate(bar: Optional[dict], prev_fib: Optional[tuple[float, float, float]] = None) -> bool:
+        """E1 + Master HLM-D Sold-Option Entry Gate: Close <= 1.03*SMA50, no rising 3-line bull stack, and Close <= PrevWk High."""
         if not bar or bar["s50"] is None or bar["c"] > bar["s50"] * 1.03:
             return False
         h50, h130, s50, hp = bar["h50"], bar["h130"], bar["s50"], bar.get("h50_prev")
@@ -240,6 +268,8 @@ class OptionStore:
             h50_rising = (hp is not None) and (h50 > hp)
             if (h50 > h130) and (h130 >= s50 * 0.98) and h50_rising:
                 return False
+        if prev_fib is not None and bar["c"] > prev_fib[0]:
+            return False
         return True
 
 
@@ -562,8 +592,9 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
         if not s0 or not l0 or (side == "L" and l_k >= s_k) or (side == "S" and l_k <= s_k):
             continue
 
-        # E1 3-Line Sold-Option Decay Gate: Sold Strike <= 1.03 * SMA 50 AND NOT in a rising HMA 50 > HMA 130 >= 0.98 * SMA 50 bull stack!
-        if not store.passes_e1_decay_gate(s0):
+        # E1 + Master HLM-D Sold-Option Entry Gate: Sold <= 1.03*SMA50, no rising 3-line bull stack, and Sold <= PrevWk High!
+        cur_fib_s = store.prev_week_fib(sc, exp)
+        if not store.passes_e1_decay_gate(s0, cur_fib_s):
             continue
 
         if cfg.get("dual_gate"):
@@ -598,6 +629,11 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
         cur_sold_h50 = s0["h50"]
         cur_sold_h130 = s0["h130"]
         cur_sold_sma50 = s0["s50"]
+        cur_sold_pwh = cur_fib_s[0] if cur_fib_s else 0.0
+        cur_sold_pwm = cur_fib_s[1] if cur_fib_s else 0.0
+        cur_sold_pwl = cur_fib_s[2] if cur_fib_s else 0.0
+        min_sold_c = s0["c"]
+        bars_held = 0
         cur_hedge_px = l0["c"]
         flipped = False
         adj_on = False
@@ -638,7 +674,8 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                         nl_k = (ns_k - 300) if new_side == "L" else (ns_k + 300)
                         nsc, ns_k, nsb = store.resolve_liquid_leg(exp, ns_k, new_otp, t_ist)
                         nlc, nl_k, nlb = store.resolve_liquid_leg(exp, nl_k, new_otp, t_ist)
-                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and store.passes_e1_decay_gate(nsb):
+                        nfib_s = store.prev_week_fib(nsc, exp)
+                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and store.passes_e1_decay_gate(nsb, nfib_s):
                             nc = nsb["c"] - nlb["c"]
                             if nc >= 35.0 and nc >= 0.40 * abs(loss1_pts):
                                 trades[leg1_idx]["reason"] = "pa_stop_0915->0930_flip"
@@ -646,6 +683,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 opp_tp = "CE" if side == "L" else "PE"
                                 s_k, l_k = ns_k, nl_k
                                 sc, lc, init_cred = nsc, nlc, nc
+                                cur_fib_s = nfib_s
                                 if cfg.get("vix_norm_lots"):
                                     lots = min(25, max(10, int(math.floor(120000.0 / (init_cred * 1.05 * LOT_SIZE)))))
                                 adj_on, adj_kind, adj_cred, adj_ist, adj_sc, adj_lc, adj_desc = False, "", 0.0, "", None, None, ""
@@ -658,6 +696,11 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 cur_sold_h50 = nsb["h50"]
                                 cur_sold_h130 = nsb["h130"]
                                 cur_sold_sma50 = nsb["s50"]
+                                cur_sold_pwh = nfib_s[0] if nfib_s else 0.0
+                                cur_sold_pwm = nfib_s[1] if nfib_s else 0.0
+                                cur_sold_pwl = nfib_s[2] if nfib_s else 0.0
+                                min_sold_c = nsb["c"]
+                                bars_held = 0
                                 cur_hedge_px = nlb["c"]
                                 flipped = True
                                 did_def_flip = True
@@ -675,6 +718,8 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
             sb, lb = store.bar_at(sc, t_ist), store.bar_at(lc, t_ist)
             if not sb or not lb:
                 continue
+            bars_held += 1
+            min_sold_c = min(min_sold_c, sb["c"])
             deb1 = max(0.0, sb["c"] - lb["c"])
             deb2 = 0.0
             if adj_on and adj_sc and adj_lc:
@@ -739,6 +784,21 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
             sl_mult = 0.70 if flipped else 1.05
             broker_sl = (tot_deb - tot_cred) >= sl_mult * tot_cred
 
+            # Master HLM-D Sold-Option Fib Lifecycle Exits (0% Unbroken-Low Support Cut + 50% F5 2-Bar Mid Failure Exit):
+            hlm_rsn = ""
+            if cur_fib_s is not None and not adj_on and (tot_deb - tot_cred) >= 0.45 * tot_cred:
+                gift_against_h50 = (h50_s[k] is not None) and ((side == "L" and kcl < h50_s[k]) or (side == "S" and kcl > h50_s[k]))
+                if gift_against_h50:
+                    _pwh, _pwm, _pwl = cur_fib_s
+                    if bars_held >= 16 and min_sold_c >= _pwl and sb["s50"] is not None and sb["c"] > sb["s50"] * 1.03:
+                        hlm_rsn = "hlm_low_support_cut"
+                    elif (
+                        min_sold_c < _pwm * 0.95
+                        and sb.get("prev_c") is not None and sb["prev_c"] > _pwm and sb["c"] > _pwm
+                        and sb["h50"] is not None and sb["h50_prev"] is not None and sb["h50"] > sb["h50_prev"]
+                    ):
+                        hlm_rsn = "hlm_2bar_mid_fail"
+
             # Flipped-leg V-whipsaw snapback guard
             if flipped and h50_s[k] and s50_s[k]:
                 v_back = (side == "L" and kcl < h50_s[k] and kcl < entry_g - 65.0) or (side == "S" and kcl > h50_s[k] and kcl > entry_g + 65.0)
@@ -746,14 +806,14 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                     rsn = "flip_v_guard"
                     break
 
-            if (gift_broke and opt_broke) or broker_sl:
+            if (gift_broke and opt_broke) or broker_sl or bool(hlm_rsn):
                 hm_now = t_ist[11:16]
                 # Option B: If stopped at 09:15 before expiry day, close Leg 1 immediately and defer flip check to 09:30!
                 if cfg.get("use_flip", False) and (not flipped) and hm_now == "09:15" and t_ist[:10] < ek:
                     loss1_pts = tot_cred - tot_deb
                     fric1 = FRICTION_4LEG_PER_LOT if adj_on else FRICTION_2LEG_PER_LOT
                     net1 = (loss1_pts * LOT_SIZE - fric1) * lots
-                    rsn1 = "1.05R_broker_sl" if broker_sl else "pa+optsma_stop"
+                    rsn1 = "1.05R_broker_sl" if broker_sl else (hlm_rsn or "pa+optsma_stop")
                     trades.append({
                         "entry_ist": cur_entry_ist, "exit_ist": t_ist, "exp": ek, "dte": cur_dte,
                         "side": "LONG" if side == "L" else "SHORT", "family": cur_fam, "label": cur_lbl,
@@ -763,9 +823,12 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                         "sold_symbol": sc["sym"] if isinstance(sc, dict) else (sc or ""),
                         "hedge_symbol": lc["sym"] if isinstance(lc, dict) else (lc or ""),
                         "sold_entry_px": round(cur_sold_px, 2),
-            "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
-            "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
-            "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+                        "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
+                        "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
+                        "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+                        "sold_prevwk_high": round(cur_sold_pwh, 2),
+                        "sold_prevwk_mid": round(cur_sold_pwm, 2),
+                        "sold_prevwk_low": round(cur_sold_pwl, 2),
                         "hedge_entry_px": round(cur_hedge_px, 2), "init_credit": round(init_cred, 2),
                         "condor_entry_ist": adj_ist,
                         "condor_sold_symbol": adj_sc["sym"] if isinstance(adj_sc, dict) else (adj_sc or ""),
@@ -805,13 +868,15 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                         nl_k = (ns_k - 300) if new_side == "L" else (ns_k + 300)
                         nsc, ns_k, nsb = store.resolve_liquid_leg(exp, ns_k, new_otp, t_ist)
                         nlc, nl_k, nlb = store.resolve_liquid_leg(exp, nl_k, new_otp, t_ist)
-                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and store.passes_e1_decay_gate(nsb):
+                        nfib_s = store.prev_week_fib(nsc, exp)
+                        if nsb and nlb and ((new_side == "L" and nl_k < ns_k) or (new_side == "S" and nl_k > ns_k)) and store.passes_e1_decay_gate(nsb, nfib_s):
                             nc = nsb["c"] - nlb["c"]
                             loss1_pts = tot_cred - tot_deb
-                            if nc >= 35.0 and nc >= 0.45 * abs(loss1_pts):
+                            if nc >= 35.0 and nc >= 0.40 * abs(loss1_pts):
                                 # 1) Close and book Leg 1 honestly as its own executed losing trade
                                 fric1 = FRICTION_4LEG_PER_LOT if adj_on else FRICTION_2LEG_PER_LOT
                                 net1 = (loss1_pts * LOT_SIZE - fric1) * lots
+                                flip_rsn = f"{hlm_rsn}->close&flip" if hlm_rsn else "pa_stop->close&flip"
                                 trades.append({
                                     "entry_ist": cur_entry_ist, "exit_ist": t_ist, "exp": ek, "dte": cur_dte,
                                     "side": "LONG" if side == "L" else "SHORT", "family": cur_fam, "label": cur_lbl,
@@ -821,9 +886,12 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                     "sold_symbol": sc["sym"] if isinstance(sc, dict) else (sc or ""),
                                     "hedge_symbol": lc["sym"] if isinstance(lc, dict) else (lc or ""),
                                     "sold_entry_px": round(cur_sold_px, 2),
-            "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
-            "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
-            "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+                                    "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
+                                    "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
+                                    "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+                                    "sold_prevwk_high": round(cur_sold_pwh, 2),
+                                    "sold_prevwk_mid": round(cur_sold_pwm, 2),
+                                    "sold_prevwk_low": round(cur_sold_pwl, 2),
                                     "hedge_entry_px": round(cur_hedge_px, 2), "init_credit": round(init_cred, 2),
                                     "condor_entry_ist": adj_ist,
                                     "condor_sold_symbol": adj_sc["sym"] if isinstance(adj_sc, dict) else (adj_sc or ""),
@@ -831,7 +899,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                     "condor_credit": round(adj_cred, 2),
                                     "lots": lots, "credit": round(tot_cred, 2), "exit_debit": round(tot_deb, 2),
                                     "gross_pts": round(loss1_pts, 2), "friction_rs": round(fric1 * lots, 2),
-                                    "reason": "pa_stop->close&flip", "adjusted": adj_on, "adj_kind": adj_kind,
+                                    "reason": flip_rsn, "adjusted": adj_on, "adj_kind": adj_kind,
                                     "flipped": False, "net_portfolio": round(net1, 2),
                                 })
                                 wk_pnl[ek] += net1
@@ -840,6 +908,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 opp_tp = "CE" if side == "L" else "PE"
                                 s_k, l_k = ns_k, nl_k
                                 sc, lc, init_cred = nsc, nlc, nc
+                                cur_fib_s = nfib_s
                                 if cfg.get("vix_norm_lots"):
                                     lots = min(25, max(10, int(math.floor(120000.0 / (init_cred * 1.05 * LOT_SIZE)))))
                                 adj_on, adj_kind, adj_cred, adj_ist, adj_sc, adj_lc, adj_desc = False, "", 0.0, "", None, None, ""
@@ -852,6 +921,11 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 cur_sold_h50 = nsb["h50"]
                                 cur_sold_h130 = nsb["h130"]
                                 cur_sold_sma50 = nsb["s50"]
+                                cur_sold_pwh = nfib_s[0] if nfib_s else 0.0
+                                cur_sold_pwm = nfib_s[1] if nfib_s else 0.0
+                                cur_sold_pwl = nfib_s[2] if nfib_s else 0.0
+                                min_sold_c = nsb["c"]
+                                bars_held = 0
                                 cur_hedge_px = nlb["c"]
                                 flipped = True
                                 did_flip = True
@@ -862,7 +936,7 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
                                 ex_ist, ex_deb, ex_gift = t_ist, nc, kcl
                 if did_flip:
                     continue
-                rsn = ("0.70R_flip_sl" if flipped else "1.05R_broker_sl") if broker_sl else "pa+optsma_stop"
+                rsn = ("0.70R_flip_sl" if flipped else "1.05R_broker_sl") if broker_sl else (hlm_rsn or "pa+optsma_stop")
                 break
 
             if adj_on and adj_kind == "condor" and deb2 > 1.75 * adj_cred:
@@ -891,6 +965,9 @@ def evaluate_model(ctx: dict, events: list[dict], cfg: dict) -> tuple[list[dict]
             "sold_entry_hma50": round(cur_sold_h50 or 0.0, 2),
             "sold_entry_hma130": round(cur_sold_h130 or 0.0, 2),
             "sold_entry_sma50": round(cur_sold_sma50 or 0.0, 2),
+            "sold_prevwk_high": round(cur_sold_pwh, 2),
+            "sold_prevwk_mid": round(cur_sold_pwm, 2),
+            "sold_prevwk_low": round(cur_sold_pwl, 2),
             "hedge_entry_px": round(cur_hedge_px, 2), "init_credit": round(init_cred, 2),
             "condor_entry_ist": adj_ist,
             "condor_sold_symbol": adj_sc["sym"] if isinstance(adj_sc, dict) else (adj_sc or ""),
@@ -1271,7 +1348,9 @@ def main() -> int:
             "direction", "pa_family", "trigger_detail", "is_flipped_leg",
             "structure", "gift_entry", "gift_stop_initial", "gift_target_2_2R", "gift_exit",
             "spot_entry", "spot_exit",
-            "sold_symbol", "hedge_symbol", "sold_entry_px", "sold_entry_hma50", "sold_entry_hma130", "sold_entry_sma50", "hedge_entry_px", "init_spread_credit",
+            "sold_symbol", "hedge_symbol", "sold_entry_px", "sold_entry_hma50", "sold_entry_hma130", "sold_entry_sma50",
+            "sold_prevwk_high", "sold_prevwk_mid", "sold_prevwk_low",
+            "hedge_entry_px", "init_spread_credit",
             "condor_adjusted", "condor_entry_ist", "condor_sold_symbol", "condor_hedge_symbol", "condor_credit",
             "total_credit_pts", "exit_debit_pts", "gross_captured_pts",
             "lots", "qty", "friction_rs", "net_pnl_rs", "cumulative_net_pnl_rs", "portfolio_equity_rs", "exit_reason",
@@ -1306,6 +1385,9 @@ def main() -> int:
                     "sold_entry_hma50": f"{t.get('sold_entry_hma50', 0.0):.2f}",
                     "sold_entry_hma130": f"{t.get('sold_entry_hma130', 0.0):.2f}",
                     "sold_entry_sma50": f"{t.get('sold_entry_sma50', 0.0):.2f}",
+                    "sold_prevwk_high": f"{t.get('sold_prevwk_high', 0.0):.2f}",
+                    "sold_prevwk_mid": f"{t.get('sold_prevwk_mid', 0.0):.2f}",
+                    "sold_prevwk_low": f"{t.get('sold_prevwk_low', 0.0):.2f}",
                     "hedge_entry_px": f"{t.get('hedge_entry_px', 0.0):.2f}",
                     "init_spread_credit": f"{t.get('init_credit', t['credit']):.2f}",
                     "condor_adjusted": "YES" if t.get("adjusted") else "NO",
