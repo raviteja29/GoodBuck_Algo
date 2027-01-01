@@ -9,7 +9,7 @@ import { DEFAULT_CROSS_CONFIG, normalizeConfig } from './strategy/config.js';
 import { runCrossPullback } from './strategy/rules/crossPullback.js';
 import { getCandles, todayIST } from './candles.js';
 import { computeHMASeries, computeSMASeries } from './strategy/indicators.js';
-import { similarWeeks, optionSimilarityStatus } from './similarity.js';
+import { similarWeeks, similarOptionWeeks } from './similarity.js';
 import { nextDayResult } from './nextDay.js';
 
 const IST_OFFSET_MS = 330 * 60000;
@@ -17,7 +17,6 @@ const SESSION_START_MIN = 9 * 60 + 15;
 const GIFT = DEFAULT_CROSS_CONFIG.instrument; // { token, symbol, exchange }
 const GIFT_INTERVAL = DEFAULT_CROSS_CONFIG.timeframe; // '15minute'
 const dayStart = (day) => Date.parse(`${day}T00:00:00+05:30`);
-const dayEnd = (day) => Date.parse(`${day}T23:59:59.999+05:30`);
 
 export { weekStart };
 
@@ -210,7 +209,7 @@ export function chartData(db, { token, minutes = 15 }) {
   };
 }
 
-export function optionsRouter(db, { verifyToken, nextDayRun, dbPath } = {}) {
+export function optionsRouter(db, { verifyToken, nextDayRun, dbPath, archiveDb = null } = {}) {
   const r = express.Router();
   r.use(requireSession(db, verifyToken));
 
@@ -225,7 +224,12 @@ export function optionsRouter(db, { verifyToken, nextDayRun, dbPath } = {}) {
   r.get('/similar', (req, res) => {
     const from = typeof req.query.from === 'string' ? req.query.from : null;
     const to = typeof req.query.to === 'string' ? req.query.to : null;
-    res.json({ gift: similarWeeks(db, { from, to }), options: optionSimilarityStatus(db) });
+    let gift = similarWeeks(db, { from, to });
+    if (gift.status === 'no-data' && archiveDb) {
+      gift = similarWeeks(archiveDb, { from, to });
+    }
+    const options = similarOptionWeeks(db, { from, to, archiveDb });
+    res.json({ gift, options });
   });
 
   // Predict next day (similar week × rolling day) + its 3-year backtest; computed in the background, cached per day.

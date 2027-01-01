@@ -34,6 +34,8 @@ const IST_MS = 330 * 60000;
 const DAY_MS = 86400000;
 const isoDate = (d) => d.toISOString().slice(0, 10);
 const istDate = (ms) => isoDate(new Date(ms + IST_MS));
+const istStamp = (ms) => new Date(ms + IST_MS).toISOString().slice(0, 16).replace('T', ' ');
+const istToMs = (ist) => Date.parse(`${ist.slice(0, 10)}T${ist.slice(11, 16)}:00+05:30`);
 const istMinutes = (ms) => Math.floor((((ms + IST_MS) % DAY_MS) + DAY_MS) % DAY_MS / 60000);
 const toMinutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 const round2 = (v) => Math.round(v * 100) / 100;
@@ -612,16 +614,701 @@ function estimateSpreadPayoff({
 }
 
 /**
+ * Real 15m Option-Bar Execution Engine (matches audit_price_action_hma.py 1:1 when optionStore has 15m option bars).
+ */
+function runPriceActionHmaRealOptions({
+  bars, h50, h130, s50, atr14, confirmedHighAt, confirmedLowAt, pdhPdlForDay, weeklyForDay,
+  from, to, config, executionCandles, optionStore,
+}) {
+  const enabledSetups = new Set(config.paSetups || ['trend-pullback', 'bos-breakout', 'liquidity-sweep', 'dual-opt-sma50', 'opt-long-sl-break']);
+  const pillars = {
+    chopFilter: config.pillars?.chopFilter !== false,
+    knifeVeto: config.pillars?.knifeVeto !== false,
+    roomToRunGuard: Boolean(config.pillars?.roomToRunGuard),
+    climaxCap: config.pillars?.climaxCap !== false,
+  };
+  const allowLong = config.trade?.long !== false;
+  const allowShort = config.trade?.short !== false;
+  const minStop = Math.max(30, config.risk?.minStop ?? 115);
+  const maxStop = config.risk?.maxStop > 0 ? config.risk.maxStop : 220;
+  const targetR = Number.isFinite(config.exits?.targetR) ? config.exits.targetR : 2.2;
+  const closeAndFlip = config.exits?.afterStop === 'flip';
+  const maxDte = config.maxDte ?? 5;
+  const spreadWidth = config.spread?.width || 300;
+  const startMin = toMinutes(config.session?.start || '09:30');
+  const entryCutoffMin = Math.min(toMinutes(config.session?.end || '15:30') - 15, toMinutes(config.session?.entryCutoff || '14:45'));
+  const fromMs = Date.parse(`${from}T00:00:00+05:30`);
+  const toMs = Date.parse(`${to}T23:59:59.999+05:30`);
+
+  // Build zero-lookahead NIFTY 50 Spot lookup (returns null on NSE holidays when executionCandles are supplied!)
+  const spotByIst = new Map();
+  const spotListByDay = new Map();
+  const hasSpotFeed = Array.isArray(executionCandles) && executionCandles.length > 0;
+  if (hasSpotFeed) {
+    const eBars = executionCandles
+      .map(normalizeCandle)
+      .filter((c) => Number.isFinite(c.close))
+      .map((c) => ({ ...c, ts: parseCandleTime(c.time).getTime() }))
+      .sort((a, b) => a.ts - b.ts);
+    for (const eb of eBars) {
+      const ist = istStamp(eb.ts);
+      const d = ist.slice(0, 10);
+      spotByIst.set(ist, eb.close);
+      if (!spotListByDay.has(d)) spotListByDay.set(d, []);
+      spotListByDay.get(d).push([ist, eb.close]);
+    }
+  }
+  const spotAt = (ist, giftFallback) => {
+    if (!hasSpotFeed) return giftFallback;
+    if (spotByIst.has(ist)) return spotByIst.get(ist);
+    const arr = spotListByDay.get(ist.slice(0, 10));
+    if (!arr) return null;
+    let last = null;
+    for (const [t, px] of arr) {
+      if (t <= ist) last = px;
+      else break;
+    }
+    return last;
+  };
+
+  // Precompute candidate events across Families 1–5
+  const events = [];
+  let lastHi = null;
+  let lastLo = null;
+  let brokenHiIdx = -1;
+  let brokenLoIdx = -1;
+  let curDay = '';
+  const sweptToday = new Set();
+
+  for (let i = 0; i < bars.length; i += 1) {
+    if (confirmedHighAt.has(i)) lastHi = confirmedHighAt.get(i);
+    if (confirmedLowAt.has(i)) lastLo = confirmedLowAt.get(i);
+    const b = bars[i];
+    const ist = istStamp(b.ts);
+    const day = ist.slice(0, 10);
+    const mins = istMinutes(b.ts);
+    if (day !== curDay) {
+      curDay = day;
+      sweptToday.clear();
+    }
+    if (i < 8 || mins < startMin || mins > entryCutoffMin) continue;
+    if (![h50[i], h130[i], s50[i], h50[i - 1], h130[i - 1], atr14[i]].every(Number.isFinite)) continue;
+    const spNow0 = spotAt(ist, b.close);
+    if (spNow0 == null) continue;
+    const ne = optionStore.nearestExpiry(day, 1, 9);
+    if (!ne) continue;
+    const { expiry, dte } = ne;
+    if (dte > maxDte) continue;
+
+    const atr = atr14[i] || 55;
+    const rng = Math.max(0.05, b.high - b.low);
+    const posUp = (b.close - b.low) / rng;
+    const posDn = (b.high - b.close) / rng;
+    const h50Up = h50[i] > h50[i - 1];
+    const h50Dn = h50[i] < h50[i - 1];
+    const h130Up = h130[i] >= h130[i - 1];
+    const h130Dn = h130[i] <= h130[i - 1];
+    const bullTide = b.close > s50[i] && h50[i] > s50[i] && (h50[i] > h130[i] || (h50Up && h130Up));
+    const bearTide = b.close < s50[i] && h50[i] < s50[i] && (h50[i] < h130[i] || (h50Dn && h130Dn));
+    const maSpread = Math.max(h50[i], h130[i], s50[i]) - Math.min(h50[i], h130[i], s50[i]);
+    const tangledChop = pillars.chopFilter && maSpread < 0.25 * atr;
+
+    const wk = weeklyForDay(day);
+    const pdhl = pdhPdlForDay(day);
+
+    let bullRunBars = 0, bearRunBars = 0, hi5 = -Infinity, lo5 = Infinity;
+    for (let k = Math.max(0, i - 5); k < i; k += 1) {
+      hi5 = Math.max(hi5, bars[k].high);
+      lo5 = Math.min(lo5, bars[k].low);
+      if (k >= i - 4) {
+        if (bars[k].close > bars[k].open) bullRunBars += 1;
+        if (bars[k].close < bars[k].open) bearRunBars += 1;
+      }
+    }
+    const bullExhausted = pillars.climaxCap && bullRunBars >= 4 && (b.close - lo5) > 2.2 * atr;
+    const bearExhausted = pillars.climaxCap && bearRunBars >= 4 && (hi5 - b.close) > 2.2 * atr;
+
+    let candidate = null;
+    if (enabledSetups.has('liquidity-sweep')) {
+      const bullPools = [];
+      const bearPools = [];
+      if (pdhl) { bullPools.push(['PDL', pdhl.low]); bearPools.push(['PDH', pdhl.high]); }
+      if (wk.H != null) { bullPools.push(['Weekly Low', wk.L]); bearPools.push(['Weekly High', wk.H]); }
+      if (lastLo && i - lastLo.pivotIndex <= 80) bullPools.push(['Swing Low', lastLo.price]);
+      if (lastHi && i - lastHi.pivotIndex <= 80) bearPools.push(['Swing High', lastHi.price]);
+
+      if (allowLong && bullTide && !bullExhausted) {
+        for (const [pname, plvl] of bullPools) {
+          const key = `L:${pname}:${Math.round(plvl)}`;
+          if (sweptToday.has(key)) continue;
+          let aboveCnt = 0, minClose4 = Infinity;
+          for (let k = i - 4; k < i; k += 1) {
+            if (bars[k].close >= plvl - 0.10 * atr) aboveCnt += 1;
+            minClose4 = Math.min(minClose4, bars[k].close);
+          }
+          const wasAbove = aboveCnt >= 3 && minClose4 >= plvl - 0.35 * atr;
+          const notExt = (b.close - h50[i]) <= 0.85 * atr && (b.close - s50[i]) <= 1.85 * atr;
+          const min2 = Math.min(b.low, bars[i - 1].low);
+          if (wasAbove && notExt && min2 < plvl - 2 && (plvl - min2) <= 0.50 * atr && b.close > plvl + 2 && posUp >= 0.55 && b.close >= h50[i] - 0.15 * atr) {
+            sweptToday.add(key);
+            candidate = { side: 'long', family: 'liquidity-sweep', setupName: `Long · Sweep & Reclaim ${pname}`, rawStop: min2 - 0.20 * atr, refLevel: plvl };
+            break;
+          }
+        }
+      }
+      if (!candidate && allowShort && bearTide && !bearExhausted) {
+        for (const [pname, plvl] of bearPools) {
+          const key = `S:${pname}:${Math.round(plvl)}`;
+          if (sweptToday.has(key)) continue;
+          let belowCnt = 0, maxClose4 = -Infinity;
+          for (let k = i - 4; k < i; k += 1) {
+            if (bars[k].close <= plvl + 0.10 * atr) belowCnt += 1;
+            maxClose4 = Math.max(maxClose4, bars[k].close);
+          }
+          const wasBelow = belowCnt >= 3 && maxClose4 <= plvl + 0.35 * atr;
+          const notExt = (h50[i] - b.close) <= 0.85 * atr && (s50[i] - b.close) <= 1.85 * atr;
+          const max2 = Math.max(b.high, bars[i - 1].high);
+          if (wasBelow && notExt && max2 > plvl + 2 && (max2 - plvl) <= 0.50 * atr && b.close < plvl - 2 && posDn >= 0.55 && b.close <= h50[i] + 0.15 * atr) {
+            sweptToday.add(key);
+            candidate = { side: 'short', family: 'liquidity-sweep', setupName: `Short · Sweep & Reject ${pname}`, rawStop: max2 + 0.20 * atr, refLevel: plvl };
+            break;
+          }
+        }
+      }
+    }
+
+    if (!candidate && enabledSetups.has('trend-pullback') && !tangledChop) {
+      const stretchOk = !pillars.climaxCap || Math.abs(b.close - s50[i]) <= 2.5 * atr;
+      if (allowLong && bullTide && stretchOk && b.close > b.open && posUp >= 0.55) {
+        const pbLow2 = Math.min(b.low, bars[i - 1].low);
+        const floorOk = pbLow2 >= Math.min(h130[i], s50[i]) - 0.5 * atr;
+        let wasTrending = false;
+        for (let k = Math.max(0, i - 6); k < i - 1; k += 1) {
+          if (Number.isFinite(h50[k]) && bars[k].close > h50[k]) wasTrending = true;
+        }
+        if (wasTrending && pbLow2 <= h50[i] + 0.15 * atr && floorOk && b.close > h50[i] && b.close > bars[i - 1].close && (b.close - h50[i]) <= 0.8 * atr) {
+          const localLo = Math.min(bars[i - 3].low, bars[i - 2].low, bars[i - 1].low, b.low);
+          candidate = { side: 'long', family: 'trend-pullback', setupName: 'Long · HMA50 Value Reclaim', rawStop: localLo - 0.20 * atr, refLevel: h50[i] };
+        }
+      }
+      if (!candidate && allowShort && bearTide && stretchOk && b.close < b.open && posDn >= 0.55) {
+        const pbHi2 = Math.max(b.high, bars[i - 1].high);
+        const ceilOk = pbHi2 <= Math.max(h130[i], s50[i]) + 0.5 * atr;
+        let wasTrending = false;
+        for (let k = Math.max(0, i - 6); k < i - 1; k += 1) {
+          if (Number.isFinite(h50[k]) && bars[k].close < h50[k]) wasTrending = true;
+        }
+        if (wasTrending && pbHi2 >= h50[i] - 0.15 * atr && ceilOk && b.close < h50[i] && b.close < bars[i - 1].close && (h50[i] - b.close) <= 0.8 * atr) {
+          const localHi = Math.max(bars[i - 3].high, bars[i - 2].high, bars[i - 1].high, b.high);
+          candidate = { side: 'short', family: 'trend-pullback', setupName: 'Short · HMA50 Value Reject', rawStop: localHi + 0.20 * atr, refLevel: h50[i] };
+        }
+      }
+    }
+
+    if (!candidate && enabledSetups.has('bos-breakout')) {
+      let cHi = -Infinity, cLo = Infinity;
+      for (let k = i - 6; k < i; k += 1) {
+        cHi = Math.max(cHi, bars[k].high);
+        cLo = Math.min(cLo, bars[k].low);
+      }
+      if (cHi - cLo <= 1.50 * atr) {
+        if (allowLong && bullTide && h50Up && !bullExhausted) {
+          const levels = [];
+          if (lastHi && lastHi.pivotIndex !== brokenHiIdx) levels.push(['Swing BOS', lastHi.pivotIndex, lastHi.price]);
+          if (pdhl) levels.push(['PDH BOS', -1, pdhl.high]);
+          for (const [bname, bidx, blvl] of levels) {
+            const stretchOk = !pillars.climaxCap || (b.close - s50[i]) <= 2.0 * atr;
+            if (bars[i - 1].close <= blvl && b.close > blvl + 3 && b.close > b.open && posUp >= 0.55 && stretchOk) {
+              if (bidx !== -1) brokenHiIdx = bidx;
+              candidate = { side: 'long', family: 'bos-breakout', setupName: `Long · ${bname} Breakout`, rawStop: Math.min(b.low, bars[i - 1].low, h50[i]) - 0.20 * atr, refLevel: blvl };
+              break;
+            }
+          }
+        }
+        if (!candidate && allowShort && bearTide && h50Dn && !bearExhausted) {
+          const levels = [];
+          if (lastLo && lastLo.pivotIndex !== brokenLoIdx) levels.push(['Swing BOS', lastLo.pivotIndex, lastLo.price]);
+          if (pdhl) levels.push(['PDL BOS', -1, pdhl.low]);
+          for (const [bname, bidx, blvl] of levels) {
+            const stretchOk = !pillars.climaxCap || (s50[i] - b.close) <= 2.0 * atr;
+            if (bars[i - 1].close >= blvl && b.close < blvl - 3 && b.close < b.open && posDn >= 0.55 && stretchOk) {
+              if (bidx !== -1) brokenLoIdx = bidx;
+              candidate = { side: 'short', family: 'bos-breakout', setupName: `Short · ${bname} Breakdown`, rawStop: Math.max(b.high, bars[i - 1].high, h50[i]) + 0.20 * atr, refLevel: blvl };
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (candidate) {
+      const isLong = candidate.side === 'long';
+      const rawRisk = isLong ? b.close - candidate.rawStop : candidate.rawStop - b.close;
+      if (rawRisk >= 35 && rawRisk <= maxStop) {
+        const effRisk = Math.max(minStop, rawRisk);
+        const stopPx = isLong ? b.close - effRisk : b.close + effRisk;
+        let wallBlocked = false;
+        if (pillars.roomToRunGuard && wk.H != null) {
+          if (isLong && b.close < wk.H && (wk.H - b.close) < 0.50 * effRisk) wallBlocked = true;
+          if (!isLong && b.close > wk.L && (b.close - wk.L) < 0.50 * effRisk) wallBlocked = true;
+        }
+        if (!wallBlocked) {
+          events.push({
+            i, ist, ts: b.ts, side: candidate.side, family: candidate.family, setupName: candidate.setupName,
+            giftEntry: b.close, stopPx, risk: effRisk, refLevel: candidate.refLevel,
+            spot: spNow0, expiry, dte,
+          });
+        }
+      }
+    }
+  }
+
+  // Family 4: Dual-ATM Option SMA 50 Mirror ('dual-opt-sma50')
+  if (enabledSetups.has('dual-opt-sma50')) {
+    let lastDualI = -99;
+    for (let i = 135; i < bars.length; i += 1) {
+      if (i - lastDualI < 4) continue;
+      const b = bars[i];
+      const mins = istMinutes(b.ts);
+      if (mins < startMin || mins > entryCutoffMin) continue;
+      const atr = atr14[i];
+      if (!atr || atr <= 0 || (b.high - b.low) > 2.2 * atr) continue;
+      const ist = istStamp(b.ts);
+      const ne = optionStore.nearestExpiry(ist.slice(0, 10), 1, maxDte);
+      if (!ne) continue;
+      const sp = spotAt(ist, b.close);
+      if (sp == null) continue;
+      const atm = Math.round(sp / 50) * 50;
+      const ceC = optionStore.getStrict15mContract(ne.expiry, atm, 'CE');
+      const peC = optionStore.getStrict15mContract(ne.expiry, atm, 'PE');
+      if (!ceC || !peC) continue;
+      const ci = ceC.idx.get(ist);
+      const pi = peC.idx.get(ist);
+      if (ci === undefined || pi === undefined || ci < 3 || pi < 3) continue;
+      for (const [side, sellC, si, buyC, bi] of [['short', ceC, ci, peC, pi], ['long', peC, pi, ceC, ci]]) {
+        if ((side === 'long' && !allowLong) || (side === 'short' && !allowShort)) continue;
+        const sh50v = sellC.h50[si], sh130v = sellC.h130[si], ss50v = sellC.s50[si];
+        const bh50v = buyC.h50[bi], bh130v = buyC.h130[bi], bs50v = buyC.s50[bi];
+        if (![sh50v, sh130v, ss50v, bh50v, bh130v, bs50v].every(Number.isFinite) || ss50v < 25) continue;
+        const sellDown = sh50v < sh130v && sh130v <= ss50v * 1.04;
+        const wasBelow = Math.min(sellC.c[si - 2], sellC.c[si - 3]) < ss50v * 0.94;
+        const spikeHi = Math.max(sellC.h[si], sellC.h[si - 1]);
+        const touchedSma = spikeHi >= ss50v * 0.93 && spikeHi <= ss50v * 1.12;
+        const redReject = sellC.c[si] < sellC.o[si] && sellC.c[si] <= ss50v * 1.01;
+        if (!(sellDown && wasBelow && touchedSma && redReject)) continue;
+        const oppUp = bh50v > bs50v * 0.98 || bh50v > bh130v;
+        const oppHeld = buyC.c[bi] >= bs50v * 0.96;
+        if (!(oppUp && oppHeld)) continue;
+        lastDualI = i;
+        const effRisk = Math.max(minStop, Math.min(210, round2(1.5 * atr)));
+        const stopPx = side === 'long' ? b.close - effRisk : b.close + effRisk;
+        events.push({
+          i, ist, ts: b.ts, side, family: 'dual-opt-sma50', setupName: `${side === 'long' ? 'Long' : 'Short'} · Dual ATM SMA50 Res/Sup Mirror`,
+          giftEntry: b.close, stopPx, risk: effRisk, refLevel: s50[i] ?? b.close,
+          spot: sp, expiry: ne.expiry, dte: ne.dte,
+        });
+        break;
+      }
+    }
+  }
+
+  // Family 5 (V3): Sold-Option Long Stretch-Low SL Breakdown ('opt-long-sl-break')
+  if (enabledSetups.has('opt-long-sl-break')) {
+    const srCache = new Map();
+    const getTrueLongSr = (c) => {
+      if (!c) return null;
+      if (srCache.has(c.sym)) return srCache.get(c.sym);
+      const out = new Array(c.c.length).fill(null);
+      let lastCross = 0, pending = null, activeSup = null;
+      for (let k = 1; k < c.c.length; k += 1) {
+        let justBroke = false;
+        if (activeSup && !activeSup.broken && c.c[k] < activeSup.sl && c.c[k - 1] >= activeSup.sl) {
+          activeSup = { ...activeSup, broken: true, breakIdx: k };
+          justBroke = true;
+        }
+        if ([c.h50[k], c.h50[k - 1], c.h130[k], c.h130[k - 1]].every(Number.isFinite)) {
+          if (pending && !pending.dead && pending.touch == null) {
+            if (c.l[k] <= pending.sl) { pending.dead = true; pending = null; }
+            else {
+              const lv = c.h50[k];
+              if (c.c[k - 1] > c.h50[k - 1] * 1.03) pending.sep = true;
+              const sloping = k >= 2 && Number.isFinite(c.h50[k - 2]) && c.h50[k - 1] > c.h50[k - 2];
+              if (sloping && pending.sep && c.l[k] <= lv * 1.015 && c.l[k] <= c.l[k - 1] && c.c[k] >= lv && lv > pending.sl * 1.06) {
+                activeSup = { lvl: round2(lv), sl: pending.sl, broken: false, touchIdx: k };
+                pending = null;
+              }
+            }
+          }
+          const bearC = c.h50[k - 1] >= c.h130[k - 1] && c.h50[k] < c.h130[k];
+          const bullC = !bearC && c.h50[k - 1] <= c.h130[k - 1] && c.h50[k] > c.h130[k];
+          if (bearC || bullC) {
+            if (bullC) {
+              const wSt = Math.max(lastCross, 0);
+              let minLo = Infinity;
+              for (let m = wSt; m <= k; m += 1) minLo = Math.min(minLo, c.l[m]);
+              pending = { crossIdx: k, sl: round2(minLo), touch: null, dead: false, sep: false };
+            } else pending = null;
+            lastCross = k;
+          }
+        }
+        out[k] = { activeSup, justBroke };
+      }
+      srCache.set(c.sym, out);
+      return out;
+    };
+
+    let lastV3I = -99;
+    for (let i = 135; i < bars.length; i += 1) {
+      if (i - lastV3I < 4) continue;
+      const b = bars[i];
+      const mins = istMinutes(b.ts);
+      if (mins < startMin || mins > entryCutoffMin) continue;
+      const atr = atr14[i];
+      if (!atr || atr <= 0 || !Number.isFinite(h50[i]) || (b.high - b.low) > 2.2 * atr) continue;
+      const ist = istStamp(b.ts);
+      const ne = optionStore.nearestExpiry(ist.slice(0, 10), 1, maxDte);
+      if (!ne) continue;
+      const sp = spotAt(ist, b.close);
+      if (sp == null) continue;
+      const atm = Math.round(sp / 50) * 50;
+      const effRisk = Math.max(minStop, Math.min(210, round2(1.5 * atr)));
+      for (const [side, soldK, soldTp, oppK, oppTp, giftOk] of [
+        ['long', atm - 50, 'PE', atm, 'CE', b.close > h50[i]],
+        ['short', atm + 50, 'CE', atm, 'PE', b.close < h50[i]],
+      ]) {
+        if (!giftOk || (side === 'long' && !allowLong) || (side === 'short' && !allowShort)) continue;
+        const sc = optionStore.getStrict15mContract(ne.expiry, soldK, soldTp);
+        const oc = optionStore.getStrict15mContract(ne.expiry, oppK, oppTp);
+        if (!sc || !oc || !sc.idx.has(ist) || !oc.idx.has(ist)) continue;
+        const si = sc.idx.get(ist), oi = oc.idx.get(ist);
+        const stArr = getTrueLongSr(sc);
+        if (!stArr || si < 3 || !stArr[si]?.justBroke || sc.c[si] < 22) continue;
+        if (!Number.isFinite(oc.s50[oi]) || oc.c[oi] < oc.s50[oi] * 0.96) continue;
+        lastV3I = i;
+        const stopPx = side === 'long' ? b.close - effRisk : b.close + effRisk;
+        events.push({
+          i, ist, ts: b.ts, side, family: 'opt-long-sl-break', setupName: `${side === 'long' ? 'Long' : 'Short'} · Sold Broke Long Stretch SL`,
+          giftEntry: b.close, stopPx, risk: effRisk, refLevel: h50[i],
+          spot: sp, expiry: ne.expiry, dte: ne.dte,
+        });
+        break;
+      }
+    }
+  }
+
+  events.sort((a, b) => (a.i - b.i) || ((a.family === 'trend-pullback' ? 0 : 1) - (b.family === 'trend-pullback' ? 0 : 1)));
+
+  const trades = [];
+  const setups = [];
+  let seq = 0;
+  let freeIst = '';
+
+  const pushRealTrade = ({
+    setupId, side, family, setupName, entryIst, exitIst, spotIn, spotOut, giftIn, giftOut,
+    stopPx, tgtPx, refLevel, shortStrike, longStrike, otp, soldSym, hedgeSym,
+    totCred, exitDeb, reason, flipped, expiry, dte,
+  }) => {
+    const entryTs = istToMs(entryIst);
+    const exitTs = istToMs(exitIst);
+    const pts = round2(totCred - exitDeb);
+    const rawPts = round2(side === 'short' ? spotIn - spotOut : spotOut - spotIn);
+    trades.push({
+      setupKey: `pa-${family}`,
+      setupName,
+      family,
+      side,
+      paDirection: side,
+      setupId,
+      entryTs,
+      exitTs,
+      entryTime: formatCandleTimestamp(entryTs),
+      exitTime: formatCandleTimestamp(exitTs),
+      entryPrice: round2(spotIn),
+      exitPrice: round2(spotOut),
+      giftEntryPrice: round2(giftIn),
+      giftExitPrice: round2(giftOut),
+      touchPoint: round2(refLevel),
+      touchTs: entryTs,
+      touchMarket: round2(spotIn),
+      stop: round2(stopPx),
+      target: Number.isFinite(tgtPx) ? round2(tgtPx) : null,
+      exitReason: reason,
+      points: pts,
+      rawPoints: rawPts,
+      spreadPoints: pts,
+      sizeMult: 1,
+      instrumentUsed: `${spreadWidth}w Hedged Credit Spread`,
+      result: pts > 0 ? 'win' : pts < 0 ? 'loss' : 'flat',
+      spread: side === 'long' ? 'Bull put credit spread' : 'Bear call credit spread',
+      shortStrike,
+      longStrike,
+      optionType: otp,
+      soldSymbol: soldSym,
+      hedgeSymbol: hedgeSym,
+      spreadLegs: `Sell ${shortStrike} ${otp} / Buy ${longStrike} ${otp}`,
+      spreadWidth,
+      spreadCredit: round2(totCred),
+      exitDebit: round2(exitDeb),
+      adjusted: false,
+      adjustmentKind: null,
+      flipped: !!flipped,
+      expiryDate: expiry,
+      dte,
+      realOptionBars: true,
+      executionSymbol: 'NIFTY 50',
+      legs: [],
+    });
+  };
+
+  for (const ev of events) {
+    if (ev.ist <= freeIst || ev.dte > maxDte) continue;
+    const exp = ev.expiry;
+    let side = ev.side;
+    let otp = side === 'long' ? 'PE' : 'CE';
+    const atm0 = Math.round(ev.spot / 50) * 50;
+    let sK0 = side === 'long' ? atm0 - 50 : atm0 + 50;
+    let lK0 = side === 'long' ? sK0 - spreadWidth : sK0 + spreadWidth;
+    const rS = optionStore.resolveLiquidLeg(exp, sK0, otp, ev.ist);
+    const rL = optionStore.resolveLiquidLeg(exp, lK0, otp, ev.ist);
+    if (!rS.bar || !rL.bar) continue;
+    if (!((side === 'long' && rL.strike < rS.strike) || (side === 'short' && rL.strike > rS.strike))) continue;
+    let fibS = optionStore.prevWeekFib(rS.contract, exp);
+    if (!optionStore.passesE1DecayGate(rS.bar, fibS)) continue;
+    let initCred = rS.bar.c - rL.bar.c;
+    if (initCred < 24) continue;
+
+    let sc = rS.contract, lc = rL.contract, sK = rS.strike, lK = rL.strike;
+    let curEntryIst = ev.ist;
+    let curSpotEntry = ev.spot;
+    let curDte = ev.dte;
+    let curFam = ev.family, curName = ev.setupName;
+    let entryG = ev.giftEntry, stopG = ev.stopPx, riskG = ev.risk;
+    let tgtG = side === 'long' ? entryG + targetR * riskG : entryG - targetR * riskG;
+    let totCred = initCred;
+    let flipped = false;
+    let slMult = 1.05;
+    let soldMinC = rS.bar.c;
+    let barsInLeg = 0;
+    let sawVacSpike = false;
+    let pending0930 = null;
+    let setupId = ++seq;
+    setups.push({
+      id: setupId, side, family: curFam, setupName: curName,
+      barTs: ev.ts, entry: round2(curSpotEntry), stop: round2(stopG), target: round2(tgtG), refLevel: round2(ev.refLevel),
+    });
+
+    let exitIst = curEntryIst, exitRsn = 'expiry exit', exitDeb = totCred;
+    for (let k = ev.i + 1; k < bars.length; k += 1) {
+      const bk = bars[k];
+      const tIst = istStamp(bk.ts);
+      const dK = tIst.slice(0, 10);
+      const hmNow = tIst.slice(11, 16);
+      if (dK > exp) break;
+      if (hmNow < '09:15' || hmNow > '15:29') continue;
+
+      if (pending0930) {
+        const pmf = pending0930;
+        pending0930 = null;
+        if (dK === pmf.day && hmNow === '09:30' && dK < exp && [h50[k], h50[k - 1], s50[k], atr14[k]].every(Number.isFinite)) {
+          const newSide = pmf.newSide;
+          const sideOk = newSide === 'long' ? allowLong : allowShort;
+          const holds = newSide === 'short'
+            ? (h50[k] < h50[k - 1] && bk.close < h50[k] && bk.close < s50[k] && bk.close <= pmf.stop0915Close + 0.25 * atr14[k])
+            : (h50[k] > h50[k - 1] && bk.close > h50[k] && bk.close > s50[k] && bk.close >= pmf.stop0915Close - 0.25 * atr14[k]);
+          if (sideOk && holds && (bk.high - bk.low) <= 2.2 * atr14[k]) {
+            const spNow = spotAt(tIst, bk.close);
+            const atmNow = Math.round(spNow / 50) * 50;
+            const newOtp = newSide === 'short' ? 'CE' : 'PE';
+            const ns0 = newSide === 'long' ? atmNow - 50 : atmNow + 50;
+            const nl0 = newSide === 'long' ? ns0 - spreadWidth : ns0 + spreadWidth;
+            const nrS = optionStore.resolveLiquidLeg(exp, ns0, newOtp, tIst);
+            const nrL = optionStore.resolveLiquidLeg(exp, nl0, newOtp, tIst);
+            const nFib = optionStore.prevWeekFib(nrS.contract, exp);
+            if (nrS.bar && nrL.bar && ((newSide === 'long' && nrL.strike < nrS.strike) || (newSide === 'short' && nrL.strike > nrS.strike)) && optionStore.passesE1DecayGate(nrS.bar, nFib)) {
+              const nc = nrS.bar.c - nrL.bar.c;
+              if (nc >= 35 && nc >= 0.40 * Math.abs(pmf.lossPts)) {
+                if (trades[pmf.leg1Idx]) trades[pmf.leg1Idx].exitReason = `${pmf.baseRsn} → close & flip`;
+                side = newSide; otp = newOtp;
+                sc = nrS.contract; lc = nrL.contract; sK = nrS.strike; lK = nrL.strike; fibS = nFib;
+                initCred = totCred = nc;
+                curEntryIst = tIst; curSpotEntry = spNow;
+                curDte = Math.max(1, Math.round((Date.parse(`${exp}T00:00:00Z`) - Date.parse(`${dK}T00:00:00Z`)) / DAY_MS));
+                curFam = 'trend-flip'; curName = `${side === 'long' ? 'Long' : 'Short'} · 09:30 Confirmed Morning Flip`;
+                entryG = bk.close; riskG = Math.max(minStop, Math.min(maxStop, round2(1.5 * atr14[k])));
+                stopG = side === 'long' ? entryG - riskG : entryG + riskG;
+                tgtG = side === 'long' ? entryG + targetR * riskG : entryG - targetR * riskG;
+                flipped = true; slMult = 0.70; soldMinC = nrS.bar.c; barsInLeg = 0; sawVacSpike = false;
+                setupId = ++seq;
+                setups.push({ id: setupId, side, family: curFam, setupName: curName, barTs: bk.ts, entry: round2(curSpotEntry), stop: round2(stopG), target: round2(tgtG), refLevel: round2(h50[k]) });
+                continue;
+              }
+            }
+          }
+        }
+        freeIst = tIst;
+        exitIst = null;
+        break;
+      }
+
+      const sb = optionStore.barAt(sc, tIst);
+      const lb = optionStore.barAt(lc, tIst);
+      if (!sb || !lb) {
+        if (dK === exp && hmNow >= '15:15') {
+          const spEnd = spotAt(tIst, bk.close);
+          const intrS = Math.max(0, otp === 'PE' ? sK - spEnd : spEnd - sK);
+          const intrL = Math.max(0, otp === 'PE' ? lK - spEnd : spEnd - lK);
+          exitDeb = Math.max(0, intrS - intrL);
+          exitIst = tIst; exitRsn = 'expiry exit';
+          break;
+        }
+        continue;
+      }
+
+      const totDeb = Math.max(0.05, sb.c - lb.c);
+      barsInLeg += 1;
+      soldMinC = Math.min(soldMinC, sb.c);
+
+      if (dK === exp && hmNow >= '15:15') { exitDeb = totDeb; exitIst = tIst; exitRsn = 'expiry exit'; break; }
+      if (sawVacSpike && totDeb <= 0.72 * totCred) {
+        exitDeb = totDeb; exitIst = tIst; exitRsn = 'hlm-post-spike-snapback-tp'; break;
+      }
+      if (fibS && Number.isFinite(sb.h50) && sb.h50 < fibS.low && sb.h >= fibS.mid * 0.98) {
+        sawVacSpike = true;
+      }
+      if (totDeb <= 0.08 * totCred) { exitDeb = totDeb; exitIst = tIst; exitRsn = '92% credit decay'; break; }
+      if (((side === 'long' && bk.high >= tgtG) || (side === 'short' && bk.low <= tgtG)) && totDeb <= 0.35 * totCred) {
+        exitDeb = totDeb; exitIst = tIst; exitRsn = '2.2R target decay'; break;
+      }
+
+      let effStop = stopG;
+      if ([h50[k], h130[k], s50[k], atr14[k]].every(Number.isFinite)) {
+        if (side === 'long' && h50[k] > s50[k] && h130[k] >= s50[k]) effStop = Math.min(stopG, s50[k] - 0.95 * atr14[k]);
+        else if (side === 'short' && h50[k] < s50[k] && h130[k] <= s50[k]) effStop = Math.max(stopG, s50[k] + 0.95 * atr14[k]);
+      }
+
+      const optBroke = !Number.isFinite(sb.s50) || sb.c > sb.s50 * 1.05;
+      const vHit = flipped && Number.isFinite(h50[k]) && optBroke && (
+        (side === 'long' && (entryG - bk.close) > 65 && bk.close < h50[k])
+        || (side === 'short' && (bk.close - entryG) > 65 && bk.close > h50[k])
+      );
+      const paHit = ((side === 'long' && bk.close < effStop) || (side === 'short' && bk.close > effStop)) && optBroke;
+      const brkHit = (totDeb - totCred) >= slMult * totCred;
+
+      let hlmRsn = null;
+      if (fibS && Number.isFinite(h50[k])) {
+        const gAgainst = side === 'long' ? bk.close < h50[k] : bk.close > h50[k];
+        if (gAgainst && (totDeb - totCred) >= 0.45 * totCred) {
+          if (barsInLeg >= 16 && soldMinC >= fibS.low && Number.isFinite(sb.s50) && sb.c > sb.s50 * 1.03) {
+            hlmRsn = 'hlm-unbroken-low-support-cut';
+          } else {
+            const h50Rising = Number.isFinite(sb.h50) && Number.isFinite(sb.h50Prev) && sb.h50 > sb.h50Prev;
+            if (soldMinC < fibS.mid * 0.95 && Number.isFinite(sb.prevC) && sb.prevC > fibS.mid && sb.c > fibS.mid && h50Rising) {
+              hlmRsn = 'hlm-2bar-mid-failure-cut';
+            }
+          }
+        }
+      }
+
+      if (vHit || paHit || brkHit || hlmRsn) {
+        const baseRsn = hlmRsn || (vHit ? 'flip v-whipsaw guard' : (brkHit ? '1.05R broker sl' : 'pa+optsma stop'));
+        const lossPts = totCred - totDeb;
+        const spOut = spotAt(tIst, bk.close);
+
+        if (closeAndFlip && !flipped && !vHit && hmNow === '09:15' && dK < exp) {
+          pushRealTrade({
+            setupId, side, family: curFam, setupName: curName, entryIst: curEntryIst, exitIst: tIst,
+            spotIn: curSpotEntry, spotOut: spOut, giftIn: entryG, giftOut: bk.close,
+            stopPx: stopG, tgtPx: tgtG, refLevel: ev.refLevel, shortStrike: sK, longStrike: lK, otp,
+            soldSym: sc?.sym || '', hedgeSym: lc?.sym || '', totCred, exitDeb: totDeb, reason: baseRsn,
+            flipped: false, expiry: exp, dte: curDte,
+          });
+          pending0930 = { day: dK, newSide: side === 'long' ? 'short' : 'long', stop0915Close: bk.close, lossPts, baseRsn, leg1Idx: trades.length - 1 };
+          continue;
+        }
+
+        const newSide = side === 'long' ? 'short' : 'long';
+        const sideOk = newSide === 'long' ? allowLong : allowShort;
+        const canTry = closeAndFlip && !flipped && !vHit && sideOk && dK < exp && hmNow >= '09:30' && hmNow <= '14:45' && (totDeb - totCred) <= 1.35 * totCred;
+        if (canTry && [h50[k], h50[k - 1], s50[k], atr14[k]].every(Number.isFinite)) {
+          const okTr = newSide === 'short'
+            ? (h50[k] < h50[k - 1] && bk.close < h50[k] && bk.close < s50[k])
+            : (h50[k] > h50[k - 1] && bk.close > h50[k] && bk.close > s50[k]);
+          if (okTr && (bk.high - bk.low) <= 2.2 * atr14[k]) {
+            const atmNow = Math.round(spOut / 50) * 50;
+            const newOtp = newSide === 'short' ? 'CE' : 'PE';
+            const ns0 = newSide === 'long' ? atmNow - 50 : atmNow + 50;
+            const nl0 = newSide === 'long' ? ns0 - spreadWidth : ns0 + spreadWidth;
+            const nrS = optionStore.resolveLiquidLeg(exp, ns0, newOtp, tIst);
+            const nrL = optionStore.resolveLiquidLeg(exp, nl0, newOtp, tIst);
+            const nFib = optionStore.prevWeekFib(nrS.contract, exp);
+            if (nrS.bar && nrL.bar && ((newSide === 'long' && nrL.strike < nrS.strike) || (newSide === 'short' && nrL.strike > nrS.strike)) && optionStore.passesE1DecayGate(nrS.bar, nFib)) {
+              const nc = nrS.bar.c - nrL.bar.c;
+              if (nc >= 35 && nc >= 0.40 * Math.abs(lossPts)) {
+                pushRealTrade({
+                  setupId, side, family: curFam, setupName: curName, entryIst: curEntryIst, exitIst: tIst,
+                  spotIn: curSpotEntry, spotOut: spOut, giftIn: entryG, giftOut: bk.close,
+                  stopPx: stopG, tgtPx: tgtG, refLevel: ev.refLevel, shortStrike: sK, longStrike: lK, otp,
+                  soldSym: sc?.sym || '', hedgeSym: lc?.sym || '', totCred, exitDeb: totDeb, reason: `${baseRsn} → close & flip`,
+                  flipped: false, expiry: exp, dte: curDte,
+                });
+                side = newSide; otp = newOtp;
+                sc = nrS.contract; lc = nrL.contract; sK = nrS.strike; lK = nrL.strike; fibS = nFib;
+                initCred = totCred = nc;
+                curEntryIst = tIst; curSpotEntry = spOut;
+                curDte = Math.max(1, Math.round((Date.parse(`${exp}T00:00:00Z`) - Date.parse(`${dK}T00:00:00Z`)) / DAY_MS));
+                curFam = 'trend-flip'; curName = `${side === 'long' ? 'Long' : 'Short'} · Guarded Trend-Reversal Flip`;
+                entryG = bk.close; riskG = Math.max(minStop, Math.min(maxStop, round2(1.5 * atr14[k])));
+                stopG = side === 'long' ? entryG - riskG : entryG + riskG;
+                tgtG = side === 'long' ? entryG + targetR * riskG : entryG - targetR * riskG;
+                flipped = true; slMult = 0.70; soldMinC = nrS.bar.c; barsInLeg = 0; sawVacSpike = false;
+                setupId = ++seq;
+                setups.push({ id: setupId, side, family: curFam, setupName: curName, barTs: bk.ts, entry: round2(curSpotEntry), stop: round2(stopG), target: round2(tgtG), refLevel: round2(h50[k]) });
+                continue;
+              }
+            }
+          }
+        }
+
+        exitDeb = totDeb; exitIst = tIst; exitRsn = baseRsn;
+        break;
+      }
+    }
+
+    if (exitIst != null) {
+      const exMs = istToMs(exitIst);
+      const gOut = bars.find((x) => x.ts >= exMs)?.close ?? entryG;
+      pushRealTrade({
+        setupId, side, family: curFam, setupName: curName, entryIst: curEntryIst, exitIst,
+        spotIn: curSpotEntry, spotOut: spotAt(exitIst, gOut), giftIn: entryG, giftOut: gOut,
+        stopPx: stopG, tgtPx: tgtG, refLevel: ev.refLevel, shortStrike: sK, longStrike: lK, otp,
+        soldSym: sc?.sym || '', hedgeSym: lc?.sym || '', totCred, exitDeb, reason: exitRsn,
+        flipped, expiry: exp, dte: curDte,
+      });
+      freeIst = exitIst;
+    }
+  }
+
+  return {
+    trades: trades.filter((t) => t.entryTs >= fromMs && t.entryTs <= toMs),
+    setups: setups.filter((s) => s.barTs >= fromMs && s.barTs <= toMs),
+    series: { fast: h50, slow: h130, sma: s50, atr: atr14 },
+    bars,
+  };
+}
+
+/**
  * Run the standalone Balanced Price-Action + (HMA 50 / HMA 130 / SMA 50) engine.
  *
  * @param {object} opts
- * @param {Array}  opts.candles  raw candles in any order
- * @param {string} opts.from     YYYY-MM-DD (IST)
- * @param {string} opts.to       YYYY-MM-DD (IST)
- * @param {object} opts.config   normalized 'price-action-hma' config
+ * @param {Array}  opts.candles           raw candles in any order
+ * @param {string} opts.from              YYYY-MM-DD (IST)
+ * @param {string} opts.to                YYYY-MM-DD (IST)
+ * @param {object} opts.config            normalized 'price-action-hma' config
+ * @param {Array}  [opts.executionCandles] optional NIFTY 50 Spot 15m candles
+ * @param {object} [opts.optionStore]      optional createOptionStore(db) for 100% real 15m option-bar execution
  * @returns {{trades:Array, setups:Array, series:{fast:Array, slow:Array, sma:Array, atr:Array}, bars:Array}}
  */
-export function runPriceActionHma({ candles, from, to, config }) {
+export function runPriceActionHma({ candles, from, to, config, executionCandles = null, optionStore = null }) {
   const bars = candles
     .map(normalizeCandle)
     .filter((c) => Number.isFinite(c.close))
@@ -641,6 +1328,18 @@ export function runPriceActionHma({ candles, from, to, config }) {
   const atr14 = computeNseATRSeries(bars, 14, { nseOnly: true });
   const { confirmedHighAt, confirmedLowAt } = computeFractalSwings(bars, config.fractalBars || 3);
   const { pdhPdlForDay, weeklyForDay } = buildHorizontalContext(bars);
+
+  if (
+    optionStore
+    && typeof optionStore.hasOptionHistory === 'function'
+    && optionStore.hasOptionHistory()
+    && (config.instrumentMode || 'credit-spread') !== 'index'
+  ) {
+    return runPriceActionHmaRealOptions({
+      bars, h50, h130, s50, atr14, confirmedHighAt, confirmedLowAt, pdhPdlForDay, weeklyForDay,
+      from, to, config, executionCandles, optionStore,
+    });
+  }
 
   const enabledSetups = new Set(config.paSetups || ['trend-pullback', 'bos-breakout', 'liquidity-sweep', 'dual-opt-sma50', 'opt-long-sl-break']);
   const pillars = {

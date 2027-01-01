@@ -13,6 +13,8 @@ import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const { KiteTicker } = require('kiteconnect');
+import fs from 'fs';
+import { DatabaseSync } from 'node:sqlite';
 import { openDb, schemaVersion, DEFAULT_DB_PATH } from './db/index.js';
 import { saveKiteSession, loadKiteSession, clearKiteSession, publicSessionInfo } from './kiteSession.js';
 import { strategiesRouter, seedDefaultStrategy, seedCrossPullbackStrategies, seedRedCandleStrategy, seedPriceActionStrategy } from './strategies.js';
@@ -170,10 +172,22 @@ const kiteFor = (token) => {
   return kc;
 };
 
+const activeDbPath = path.resolve(process.env.DB_PATH || DEFAULT_DB_PATH);
+const localArchivePath = path.resolve(__dirname, 'data', 'render.db');
+let archiveDb = null;
+if (localArchivePath !== activeDbPath && fs.existsSync(localArchivePath)) {
+  try {
+    archiveDb = new DatabaseSync(localArchivePath, { readOnly: true });
+    console.log(`[DB] Attached read-only 15m option archive at ${localArchivePath}`);
+  } catch (e) {
+    console.warn(`[DB] Optional archiveDb skipped: ${e.message}`);
+  }
+}
+
 // Saved strategies (Phase 1) and server-side backtests (Phase 2)
 app.use('/api/strategies', strategiesRouter(db, { verifyToken }));
-app.use('/api/backtests', backtestsRouter(db, { verifyToken, kiteFor }));
-app.use('/api/options', optionsRouter(db, { verifyToken, dbPath: process.env.DB_PATH || DEFAULT_DB_PATH }));
+app.use('/api/backtests', backtestsRouter(db, { verifyToken, kiteFor, archiveDb }));
+app.use('/api/options', optionsRouter(db, { verifyToken, dbPath: process.env.DB_PATH || DEFAULT_DB_PATH, archiveDb }));
 
 // Crossover alerts -> Telegram (checked on the server, so the app can be closed)
 let trader = null;

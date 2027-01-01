@@ -417,3 +417,85 @@ test('matchesSoldOptionLongStretchSlBreak triggers right on non-exhausted Long S
   assert.equal(giftVeto.ok, false);
   assert.equal(giftVeto.reason, 'gift-not-aligned-with-hma50');
 });
+
+test('Option A live trader plans 50-OTM spreads, enforces E1 Sold-Option gate, and harvests 92% credit decay in manage()', async () => {
+  const { openDb } = await import('../../db/index.js');
+  const { saveKiteSession } = await import('../../kiteSession.js');
+  const { createStrategy } = await import('../../strategies.js');
+  const { planSpread, createTrader, saveStrategyPrefs, saveTradingSettings, listPositions, NIFTY_TOKEN } = await import('../../trading.js');
+
+  const now = Date.parse('2026-12-10T10:15:00+05:30');
+  const exp = '2026-12-14';
+  const instruments = [];
+  let tok = 5000;
+  for (let k = 25000; k <= 27000; k += 50) {
+    for (const tp of ['CE', 'PE']) {
+      instruments.push({
+        exchange: 'NFO', name: 'NIFTY', instrument_type: tp, strike: k, expiry: exp,
+        lot_size: 65, instrument_token: (tok += 1), tradingsymbol: `NIFTY26D14${k}${tp}`,
+      });
+    }
+  }
+
+  // 1) planSpread with shortOffset=50 plans 50-OTM short strike + 350-OTM hedge (Buy leg first)
+  const bearCall = planSpread({ side: 'short', niftyLtp: 26012, width: 300, shortOffset: 50, lots: 25, instruments, now });
+  assert.equal(bearCall.optionType, 'CE');
+  assert.equal(bearCall.shortStrike, 26050);
+  assert.equal(bearCall.longStrike, 26350);
+  assert.deepEqual(bearCall.legs.map((l) => [l.role, l.strike]), [['buy', 26350], ['sell', 26050]]);
+
+  const bullPut = planSpread({ side: 'long', niftyLtp: 26012, width: 300, shortOffset: 50, lots: 25, instruments, now });
+  assert.equal(bullPut.optionType, 'PE');
+  assert.equal(bullPut.shortStrike, 25950);
+  assert.equal(bullPut.longStrike, 25650);
+
+  // 2) Live trader opens 25-lot 50-OTM spread when E1 passes, and closes on 92% credit decay
+  const db = openDb(':memory:');
+  saveKiteSession(db, { access_token: 'tok', user_id: 'U1' }, now);
+  saveTradingSettings(db, { maxLots: 25, dailyLossLimit: 150000 });
+  const strat = createStrategy(db, { name: 'PA HMA Live', config: DEFAULT_PA_HMA_CONFIG, status: 'active' });
+  saveStrategyPrefs(db, strat.id, { mode: 'auto', lots: 25 }, now - 3600e3);
+
+  let curSellLtp = 95;
+  let curBuyLtp = 15;
+  const decayingBars = Array.from({ length: 70 }, (_, idx) => {
+    const px = Math.max(85, 165 - idx * 1.1);
+    return { ts: now - (75 - idx) * 15 * 60000, open: px + 1, high: px + 2, low: px - 1, close: px };
+  });
+
+  let curClock = now;
+  const trader = createTrader(db, {
+    now: () => curClock,
+    loadInstruments: async () => instruments,
+    quote: (t) => (t === NIFTY_TOKEN ? { ltp: 26012, ts: curClock } : {}),
+    fetchBars: async () => decayingBars,
+    kiteFor: () => ({
+      async getLTP(keys) {
+        const out = {};
+        for (const k of keys) {
+          out[k] = { last_price: k.includes('26050CE') ? curSellLtp : curBuyLtp };
+        }
+        return out;
+      },
+    }),
+  });
+
+  await trader.reconcile(strat, [{ side: 'short', entryTs: now - 15 * 60000, entry: 26012, stop: 26160, target: 25700 }]);
+  let openPos = listPositions(db).find((p) => p.status === 'open');
+  assert.ok(openPos, 'expected 50-OTM PA-HMA spread to open');
+  assert.equal(openPos.shortStrike, 26050);
+  assert.equal(openPos.longStrike, 26350);
+  assert.equal(openPos.qty, 1625);
+  assert.equal(openPos.plan.paHma, true);
+  assert.equal(openPos.plan.entryCredit, 80);
+
+  // Advance clock & decay spread debit from 80 -> 5.0 (<= 0.08 * 80 = 6.4) -> manage() harvests 92% credit decay!
+  curClock = now + 30 * 60000;
+  curSellLtp = 6.0;
+  curBuyLtp = 1.0;
+  await trader.manage(curClock);
+  const closedPos = listPositions(db).find((p) => p.id === openPos.id);
+  assert.equal(closedPos.status, 'closed');
+  assert.equal(closedPos.exitReason, '92% credit decay');
+  assert.ok(closedPos.pnl > 110000, `expected > Rs 1.1L profit on 25 lots, got ${closedPos.pnl}`);
+});

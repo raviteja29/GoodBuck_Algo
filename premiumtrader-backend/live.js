@@ -20,6 +20,7 @@
 
 import { runCrossPullback } from './strategy/rules/crossPullback.js';
 import { runPriceActionHma } from './strategy/rules/priceActionHma.js';
+import { createOptionStore } from './optionStore.js';
 import { liveLineAt, liveMeetingPrice } from './strategy/indicators.js';
 import { sideConfig } from './strategy/config.js';
 import express from 'express';
@@ -69,10 +70,10 @@ export const inHours = (config, ts) => {
  * Run one strategy over closed candles and describe where it stands now.
  * @returns {{ events:Array, state:object, watch:Array, lastBarTs:number }}
  */
-export function evaluate({ candles, config, from, to }) {
+export function evaluate({ candles, config, from, to, executionCandles = null, optionStore = null }) {
   const barMs = tfMinutes(config.timeframe) * 60000;
   if (config.type === 'price-action-hma') {
-    const { trades, bars } = runPriceActionHma({ candles, from, to, config });
+    const { trades, bars } = runPriceActionHma({ candles, from, to, config, executionCandles, optionStore });
     const lastBar = bars.at(-1);
     if (!lastBar) return { events: [], state: { phase: 'no-data' }, watch: [], lastBarTs: null };
     const events = [];
@@ -293,13 +294,30 @@ export function createLiveEngine(db, { kiteFor = null, fetchHistoricalFor = null
     const loadFrom = dayAdd(today, -(maxWarm + EXTRA_DAYS));
     await ensureCandles(db, fetcher(session), { token: src.token, interval: src.tf, from: dayAdd(today, -7), to: today, now });
     const candles = closedOnly(getCandles(db, { token: src.token, interval: src.tf, from: loadFrom, to: today }), src.barMs, now);
+    const hasPa = strategies.some((s) => s.config.type === 'price-action-hma');
+    let executionCandles = null;
+    let optionStore = null;
+    if (hasPa) {
+      try {
+        await ensureCandles(db, fetcher(session), { token: 256265, interval: src.tf, from: dayAdd(today, -7), to: today, now });
+        executionCandles = closedOnly(getCandles(db, { token: 256265, interval: src.tf, from: loadFrom, to: today }), src.barMs, now);
+      } catch { /* fallback to signal candles if NIFTY 50 fetch fails */ }
+      optionStore = createOptionStore(db);
+    }
     const latest = candles.at(-1)?.time ?? null;
     const isNew = latest != null && latest !== src.lastBarTs;
     for (const s of strategies) {
       const prev = runs.get(s.id);
       if (!isNew && prev && prev.strategy.updatedAt === s.updatedAt && !prev.error) continue;
       try {
-        const r = evaluate({ candles, config: s.config, from: loadFrom, to: today });
+        const r = evaluate({
+          candles,
+          config: s.config,
+          from: loadFrom,
+          to: today,
+          executionCandles: s.config.type === 'price-action-hma' ? executionCandles : null,
+          optionStore: s.config.type === 'price-action-hma' ? optionStore : null,
+        });
         const base = baselineFor(s, r.lastBarTs);
         const fresh = r.events.filter((e) => e.barTs > base).sort((a, b) => a.barTs - b.barTs || (a.kind === 'exit' ? -1 : 1));
         for (const ev of fresh) {
