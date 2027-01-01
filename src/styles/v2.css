@@ -424,7 +424,14 @@
 .gb-sim-range label { display: flex; align-items: center; gap: 6px; color: var(--gb-text-2); font-size: 13px; }
 .gb-sim-quick { display: flex; gap: 8px; margin-left: auto; }
 .gb-sim-quick [aria-pressed='true'] { border-color: var(--gb-blue, #0A84FF); }
-@media (max-width: 600px) { .gb-sim-quick { margin-left: 0; } }
+.gb-sim-opt-section { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--gb-separator); }
+.gb-sim-opt-banner { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.gb-sim-opt-meta { margin-left: 10px; font-size: 13px; }
+.gb-sim-opt-pair { display: flex; flex-direction: column; gap: 8px; }
+.gb-sim-opt-sub { font-size: 12px; font-weight: 600; color: var(--gb-text-2); margin-bottom: 2px; }
+.gb-sim-outcome { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--gb-fill, rgba(127, 127, 127, 0.08)); font-size: 12px; }
+.gb-sim-outcome-badge { font-weight: 600; color: var(--gb-text); }
+@media (max-width: 600px) { .gb-sim-quick { margin-left: 0; } .gb-sim-opt-meta { margin-left: 0; display: block; } }
 .gb-nd-block { padding: 16px 0 4px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .gb-nd-block > :not(.gb-table-wrap) { padding: 0 20px; }
 .gb-nd-sub { font-weight: 600; }

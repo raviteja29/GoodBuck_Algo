@@ -23,6 +23,7 @@ import { getMeta, setMeta } from './db/index.js';
 import { addDays, toInputDate } from './strategy/session.js';
 import { computeHMASeries, computeSMASeries } from './strategy/indicators.js';
 import { DEFAULT_CROSS_CONFIG, normalizeConfig } from './strategy/config.js';
+import { getCachedOptionStore } from './optionStore.js';
 
 export const SIMILARITY = {
   historyYears: 3,
@@ -38,6 +39,18 @@ export const SIMILARITY = {
   // Only the three lines: their spacing (2/3, equally) and their shapes (1/3, equally). Price isn't scored.
   weights: { shape: 0, size: 0, hma50: 1 / 9, hma130: 1 / 9, sma50: 1 / 9, gap50_130: 2 / 9, gap50_sma: 2 / 9, gap130_sma: 2 / 9 },
   optionWeeksNeeded: 8,
+  optionRmseScale: 28,
+  optionHmaScale: 12,
+  optionWeights: {
+    shape: 0.12,
+    size: 0.08,
+    hma50: 0.14,
+    hma130: 0.12,
+    sma50: 0.14,
+    gap50_130: 0.13,
+    gap50_sma: 0.15,
+    gap130_sma: 0.12,
+  },
 };
 
 const IST_OFFSET_MS = 330 * 60000;
@@ -273,8 +286,450 @@ export function similarWeeks(db, { now = Date.now(), from = null, to = null, cfg
 }
 
 /** Options similarity needs several weeks of saved option history first. */
-export function optionSimilarityStatus(db, cfg = SIMILARITY) {
-  const weeks = db.prepare(`SELECT COUNT(DISTINCT oc.expiry) AS n FROM option_contracts oc
-    WHERE EXISTS (SELECT 1 FROM candle_days d WHERE d.instrument_token = oc.instrument_token AND d.interval = '15minute')`).get().n;
+export function optionSimilarityStatus(db, cfg = SIMILARITY, { archiveDb = null } = {}) {
+  const expSet = new Set();
+  for (const d of [db, archiveDb].filter(Boolean)) {
+    try {
+      const rows = d.prepare(`SELECT DISTINCT oc.expiry AS expiry FROM option_contracts oc
+        WHERE EXISTS (SELECT 1 FROM candle_days cd WHERE cd.instrument_token = oc.instrument_token AND cd.interval = '15minute')
+           OR EXISTS (SELECT 1 FROM candles c WHERE c.instrument_token = oc.instrument_token AND c.interval = '15minute')`).all();
+      for (const r of rows) if (r.expiry) expSet.add(String(r.expiry).slice(0, 10));
+    } catch { /* optional table missing */ }
+    try {
+      const hasGc = d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gocharting_option_bars'").get();
+      if (hasGc) {
+        const store = getCachedOptionStore(db, { archiveDb });
+        for (const exp of (store.weeklyExpiries || store.expiries)) expSet.add(exp);
+        break;
+      }
+    } catch { /* ignore */ }
+  }
+  const weeks = expSet.size;
   return { status: weeks >= cfg.optionWeeksNeeded ? 'ready' : 'collecting', weeksSaved: weeks, weeksNeeded: cfg.optionWeeksNeeded };
+}
+
+const OPT_SLOTS_PER_DAY = 24; // map 13 NSE 30m slots (09:15..15:15) across 0..22 so MiniPath x-axis (n * 24) aligns seamlessly!
+const addDaysYmd = (ymd, delta) => new Date(Date.parse(`${ymd}T00:00:00Z`) + delta * DAY_MS).toISOString().slice(0, 10);
+const tsToIstStr = (ts) => new Date(ts + IST_OFFSET_MS).toISOString().slice(0, 16).replace('T', ' ');
+const round1 = (x) => Math.round(x * 10) / 10;
+
+function loadIndexContext(db, archiveDb, endMs, nowMs, cfg) {
+  const dbs = [db, archiveDb].filter(Boolean);
+  const spotOpenByDay = new Map();
+  const nseDaySet = new Set();
+
+  // 1) Load NIFTY 50 Spot (256265) 15m morning opens + active NSE dates
+  for (const d of dbs) {
+    try {
+      const rows = d.prepare(
+        "SELECT ts, open, close FROM candles WHERE instrument_token = 256265 AND interval = '15minute' AND ts < ? ORDER BY ts",
+      ).all(endMs);
+      for (const r of rows) {
+        const ts = Number(r.ts);
+        if (ts + 15 * 60000 > nowMs) continue;
+        const ist = tsToIstStr(ts);
+        const day = ist.slice(0, 10);
+        const hm = ist.slice(11, 16);
+        if (!isWeekday(day) || hm < '09:15' || hm > '15:29') continue;
+        nseDaySet.add(day);
+        if (!spotOpenByDay.has(day)) spotOpenByDay.set(day, Number(r.open ?? r.close));
+      }
+    } catch { /* ignore */ }
+  }
+
+  // 2) Load GIFT NIFTY (291849) 15m bars (prefer primary db, fall back to archiveDb if primary has none)
+  let giftBars = [];
+  for (const d of dbs) {
+    try {
+      const rows = d.prepare(
+        "SELECT ts, open, high, low, close FROM candles WHERE instrument_token = 291849 AND interval = '15minute' AND ts < ? ORDER BY ts",
+      ).all(endMs);
+      const filtered = rows
+        .filter((r) => Number(r.ts) + 15 * 60000 <= nowMs)
+        .map((r) => ({ ts: Number(r.ts), open: Number(r.open), high: Number(r.high), low: Number(r.low), close: Number(r.close) }));
+      if (filtered.length > giftBars.length) giftBars = filtered;
+    } catch { /* ignore */ }
+  }
+
+  // Fill any missing morning spot open from GIFT 09:15..10:30 IST
+  const hasSpot = nseDaySet.size > 0;
+  for (const b of giftBars) {
+    const ist = tsToIstStr(b.ts);
+    const day = ist.slice(0, 10);
+    const hm = ist.slice(11, 16);
+    if (!isWeekday(day) || hm < '09:15' || hm > '15:15') continue;
+    if (!hasSpot) nseDaySet.add(day);
+    if (!spotOpenByDay.has(day)) spotOpenByDay.set(day, b.open);
+  }
+
+  // Build GIFT dayProfile lookup by YYYY-MM-DD for joint GIFT + Dual-Option scoring
+  // (minHoursPerDay = 6 so NSE-session-only GIFT archive days 09:15..15:15 = 7 hourly slots also qualify)
+  const giftDayMap = new Map();
+  if (giftBars.length) {
+    const { config } = normalizeConfig(DEFAULT_CROSS_CONFIG);
+    const fast = computeHMASeries(giftBars, config.trend.fastPeriod);
+    const slow = computeHMASeries(giftBars, config.trend.slowPeriod);
+    const sma = computeSMASeries(giftBars, 50);
+    const profs = dayProfiles(giftBars, fast, slow, sma, { ...cfg, minHoursPerDay: Math.min(6, cfg.minHoursPerDay) });
+    profs.forEach((p, idx) => giftDayMap.set(p.day, { profile: p, idx, all: profs }));
+  }
+
+  return { spotOpenByDay, nseDaySet, giftDayMap };
+}
+
+/**
+ * Convert an option contract (`getStrict15mContract`) over `sliceDays` (`[d_0..d_{m-1}]`)
+ * into a strike-agnostic normalized stretch anchored to initial Option SMA 50 (or first open).
+ * Each day's 13 30-minute NSE buckets (`09:15..15:15`) map onto slots `0, 2, ..., 24` (< 24)
+ * so `MiniPath` renders day dividers identically to GIFT NIFTY sparklines.
+ */
+function buildOptionStretch(contract, sliceDays) {
+  if (!contract || !sliceDays.length) return null;
+  const dayToIdx = new Map(sliceDays.map((d, i) => [d, i]));
+  const rawSlots = [];
+  let anchor = null;
+
+  for (let i = 0; i < contract.ist.length; i += 1) {
+    const ist = contract.ist[i];
+    const day = ist.slice(0, 10);
+    const dIdx = dayToIdx.get(day);
+    if (dIdx === undefined) continue;
+    const hm = ist.slice(11, 16);
+    if (hm < '09:15' || hm > '15:15') continue;
+    const mins = (Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5))) - (9 * 60 + 15);
+    if (mins < 0 || mins > 360) continue;
+    // 13 30m slots (0..12) mapped across 1..23 inside the 24-unit day column
+    const slot30 = Math.min(12, Math.floor(mins / 30));
+    const colSlot = Math.min(23, Math.round(1 + (slot30 * 22) / 12));
+    const k = dIdx * OPT_SLOTS_PER_DAY + colSlot;
+    const c = contract.c[i];
+    const f = Number.isFinite(contract.h50[i]) ? contract.h50[i] : null;
+    const s = Number.isFinite(contract.h130[i]) ? contract.h130[i] : null;
+    const m = Number.isFinite(contract.s50[i]) ? contract.s50[i] : null;
+    rawSlots[k] = { close: c, f, s, m };
+    if (anchor == null) {
+      anchor = m != null && m > 2 ? m : Math.max(2, contract.o[i] || c);
+    }
+  }
+
+  if (anchor == null || anchor <= 0) return null;
+  const buckets = [];
+  let filled = 0;
+  rawSlots.forEach((x, k) => {
+    if (!x) return;
+    filled += 1;
+    const pct = (v) => (v == null ? null : ((v - anchor) / anchor) * 100);
+    const gap = (a, b) => (a == null || b == null ? null : ((a - b) / anchor) * 100);
+    buckets[k] = {
+      pct: pct(x.close),
+      f: pct(x.f),
+      s: pct(x.s),
+      m: pct(x.m),
+      gap50_130: gap(x.f, x.s),
+      gap50_sma: gap(x.f, x.m),
+      gap130_sma: gap(x.s, x.m),
+    };
+  });
+
+  return { anchor: round1(anchor), filled, buckets };
+}
+
+function giftStretchForDays(giftDayMap, sliceDays, cfg) {
+  if (!giftDayMap.size || !sliceDays.length) return null;
+  const picked = sliceDays.map((d) => giftDayMap.get(d)?.profile).filter(Boolean);
+  if (picked.length !== sliceDays.length) return null;
+  return stretchOf(picked, 0, picked.length, cfg);
+}
+
+function resolve50OtmPair(store, expiry, atm) {
+  const ceTarget = atm + 50;
+  const peTarget = atm - 50;
+  let ceStrike = ceTarget;
+  let peStrike = peTarget;
+  let ce = store.getStrict15mContract(expiry, ceTarget, 'CE');
+  let pe = store.getStrict15mContract(expiry, peTarget, 'PE');
+  if (ce) {
+    const m = String(ce.sym).match(/(\d{4,5})CE$/);
+    if (m) ceStrike = Number(m[1]);
+  }
+  if (pe) {
+    const m = String(pe.sym).match(/(\d{4,5})PE$/);
+    if (m) peStrike = Number(m[1]);
+  }
+  return { ce, pe, ceStrike, peStrike };
+}
+
+function computeSpreadOutcome(store, expiry, atm, sliceDays) {
+  const lastSliceDay = sliceDays.at(-1);
+  const isRestOfWeek = lastSliceDay < expiry;
+  const entryIst = isRestOfWeek ? `${lastSliceDay} 15:15` : `${sliceDays[0]} 09:30`;
+  const exitIst = `${expiry} 15:15`;
+
+  const sideOutcome = (type, shortOffset, longOffset) => {
+    const dir = type === 'CE' ? 1 : -1;
+    const sLeg = store.resolveLiquidLeg(expiry, atm + dir * shortOffset, type, entryIst);
+    const lLeg = store.resolveLiquidLeg(expiry, atm + dir * longOffset, type, entryIst);
+    if (!sLeg.contract || !sLeg.bar) return null;
+    const sEnd = store.barAt(sLeg.contract, exitIst, true);
+    if (!sEnd) return null;
+    const lEntry = lLeg.bar ? lLeg.bar.c : 0;
+    const lEnd = lLeg.contract ? (store.barAt(lLeg.contract, exitIst, true)?.c ?? 0) : 0;
+    const credit = Math.max(1, sLeg.bar.c - lEntry);
+    const exitVal = Math.max(0, sEnd.c - lEnd);
+    const pts = round1(credit - exitVal);
+    const decayPct = Math.round((pts / credit) * 100);
+    return {
+      shortStrike: sLeg.strike,
+      hedgeStrike: lLeg.strike,
+      credit: round1(credit),
+      exit: round1(exitVal),
+      pts,
+      decayPct,
+    };
+  };
+
+  const bearCall = sideOutcome('CE', 50, 350);
+  const bullPut = sideOutcome('PE', 50, 350);
+  if (!bearCall && !bullPut) return null;
+
+  const horizon = isRestOfWeek ? 'rest-of-week' : 'full-cycle';
+  const horizonLabel = isRestOfWeek ? 'Next days → Expiry' : 'Cycle → Expiry';
+  let favored = 'Neutral';
+  if (bearCall && bullPut) {
+    if (bearCall.pts > 0 && bullPut.pts > 0 && Math.abs(bearCall.pts - bullPut.pts) <= 8) favored = 'Both Decayed';
+    else if (bullPut.pts >= bearCall.pts) favored = 'Bull Put (Sell PE)';
+    else favored = 'Bear Call (Sell CE)';
+  } else if (bullPut) {
+    favored = bullPut.pts >= 0 ? 'Bull Put (Sell PE)' : 'Bearish Break';
+  } else if (bearCall) {
+    favored = bearCall.pts >= 0 ? 'Bear Call (Sell CE)' : 'Bullish Break';
+  }
+
+  const fmtSide = (lbl, s) => (s ? `${lbl} ${s.pts >= 0 ? '+' : ''}${s.pts} pts (${s.decayPct >= 0 ? '+' : ''}${s.decayPct}% decay)` : null);
+  const parts = [fmtSide('Bull Put', bullPut), fmtSide('Bear Call', bearCall)].filter(Boolean);
+  return {
+    horizon,
+    horizonLabel,
+    favored,
+    bearCall,
+    bullPut,
+    summary: `${horizonLabel}: ${parts.join(' · ')}`,
+  };
+}
+
+let optCache = { key: null, value: null };
+
+/**
+ * Strike-agnostic Joint Dual-Option (`50-OTM CE` + `50-OTM PE`) + GIFT NIFTY similarity radar.
+ * Compares the normalized `HMA 50 / HMA 130 / SMA 50` ribbon structure (% vs initial Option SMA 50)
+ * of the active weekly expiry cycle against all prior weekly option cycles, independent of strike or rupee premium.
+ */
+export function similarOptionWeeks(db, { now = Date.now(), from = null, to = null, cfg = SIMILARITY, archiveDb = null } = {}) {
+  const win = rangeWindow({ from, to, now, cfg });
+  if (win.error) return { status: 'invalid', error: win.error, lastDay: win.lastDay, matches: [] };
+  const st = optionSimilarityStatus(db, cfg, { archiveDb });
+  const base = { ...st, from: win.from, to: win.to, lastDay: win.lastDay };
+  if (st.status === 'collecting') return { ...base, matches: [] };
+
+  const store = getCachedOptionStore(db, { archiveDb });
+  const cacheKey = `${store.contractCount}:${st.weeksSaved}:${win.start}:${win.end}`;
+  if (optCache.key === cacheKey) return optCache.value;
+
+  const { spotOpenByDay, nseDaySet, giftDayMap } = loadIndexContext(db, archiveDb, win.end, now, cfg);
+
+  // If neither NIFTY 50 nor GIFT candles exist (e.g. pure option synthetic test), collect NSE weekdays from contracts
+  if (!nseDaySet.size) {
+    for (const exp of store.expiries) {
+      const strikes = store.strikesForExpiry(exp);
+      if (!strikes.length) continue;
+      const midStrike = strikes[Math.floor(strikes.length / 2)];
+      const sample = store.getStrict15mContract(exp, midStrike, 'CE') || store.getStrict15mContract(exp, midStrike, 'PE');
+      if (!sample) continue;
+      for (const ist of sample.ist) {
+        const day = ist.slice(0, 10);
+        if (day <= win.to && isWeekday(day)) nseDaySet.add(day);
+      }
+    }
+  }
+
+  const allNseDays = [...nseDaySet].filter((d) => d <= win.to).sort();
+  if (!allNseDays.length) {
+    return { ...base, status: 'no-data', matches: [] };
+  }
+
+  // Group NSE trading days into true weekly expiry cycles
+  const expList = store.weeklyExpiries?.length ? store.weeklyExpiries : store.expiries;
+  const cycles = [];
+  for (let i = 0; i < expList.length; i += 1) {
+    const exp = expList[i];
+    const prevExp = i > 0 ? expList[i - 1] : addDaysYmd(exp, -7);
+    const floorDay = addDaysYmd(exp, -10);
+    const days = allNseDays.filter((d) => d > prevExp && d <= exp && d >= floorDay);
+    if (days.length) cycles.push({ idx: i, exp, prevExp, days });
+  }
+
+  const winDays = allNseDays.filter((d) => d >= win.from && d <= win.to);
+  if (!winDays.length) {
+    return { ...base, status: 'too-early', tradingDays: 0, matches: [] };
+  }
+
+  // Candidate cycles overlapping [win.from, win.to]
+  const overlapping = cycles
+    .map((c) => ({ cycle: c, sliceDays: c.days.filter((d) => d >= win.from && d <= win.to) }))
+    .filter((x) => x.sliceDays.length > 0);
+  if (!overlapping.length) {
+    return { ...base, status: 'too-early', tradingDays: 0, matches: [] };
+  }
+
+  // Live window (ending on lastDay) prefers the newest ongoing weekly cycle once it has >= 1 complete NSE session;
+  // historical custom windows prefer the cycle covering the most trading days in [from, to].
+  let target = overlapping.at(-1);
+  if (overlapping.length > 1 && win.to < win.lastDay) {
+    target = overlapping.reduce((best, cur) => (cur.sliceDays.length >= best.sliceDays.length ? cur : best));
+  }
+
+  const resolveCycleStretch = (cycle, sliceDays) => {
+    const d0 = sliceDays[0];
+    let spot0 = spotOpenByDay.get(d0);
+    if (!Number.isFinite(spot0)) {
+      const strikes = store.strikesForExpiry(cycle.exp);
+      spot0 = strikes.length ? strikes[Math.floor(strikes.length / 2)] : null;
+    }
+    if (!Number.isFinite(spot0)) return null;
+    const atm = Math.round(spot0 / 50) * 50;
+    const { ce, pe, ceStrike, peStrike } = resolve50OtmPair(store, cycle.exp, atm);
+    const ceStretch = buildOptionStretch(ce, sliceDays);
+    const peStretch = buildOptionStretch(pe, sliceDays);
+    const minFilled = Math.max(6, sliceDays.length * 6);
+    if (!ceStretch || !peStretch || ceStretch.filled < minFilled || peStretch.filled < minFilled) return null;
+    return {
+      atm,
+      spot0: round1(spot0),
+      ceStrike,
+      peStrike,
+      ce: ceStretch,
+      pe: peStretch,
+      gift: giftStretchForDays(giftDayMap, sliceDays, cfg),
+    };
+  };
+
+  let curBuilt = resolveCycleStretch(target.cycle, target.sliceDays);
+  // If the brand-new cycle on Wednesday didn't have enough option bars yet, fall back to the previous cycle in range
+  if (!curBuilt && overlapping.length > 1) {
+    target = overlapping[overlapping.length - 2];
+    curBuilt = resolveCycleStretch(target.cycle, target.sliceDays);
+  }
+  if (!curBuilt) {
+    return { ...base, status: 'too-early', tradingDays: target.sliceDays.length, matches: [] };
+  }
+
+  const m = target.sliceDays.length;
+  const endsOnExpiry = target.sliceDays.at(-1) === target.cycle.exp;
+  const startOffset = Math.max(0, target.cycle.days.indexOf(target.sliceDays[0]));
+  const upToOpt = m * OPT_SLOTS_PER_DAY - 1;
+  const upToGift = m * ((24 * 60) / cfg.bucketMin) - 1;
+
+  const optCfg = {
+    ...cfg,
+    rmseScale: cfg.optionRmseScale ?? 28,
+    hmaScale: cfg.optionHmaScale ?? 12,
+    weights: cfg.optionWeights ?? SIMILARITY.optionWeights,
+    minBuckets: Math.max(6, m * 6),
+  };
+  const giftCfg = {
+    ...cfg,
+    minBuckets: Math.max(6, m * Math.min(6, cfg.minHoursPerDay)),
+  };
+
+  const scored = [];
+  for (const c of cycles) {
+    // Strictly completed before target stretch starts (zero overlap, zero lookahead)
+    if (c.exp >= target.sliceDays[0]) continue;
+    if (c.days.length < m) continue;
+    let pastSlice;
+    if (endsOnExpiry) {
+      pastSlice = c.days.slice(c.days.length - m);
+    } else if (startOffset + m <= c.days.length) {
+      pastSlice = c.days.slice(startOffset, startOffset + m);
+    } else {
+      pastSlice = c.days.slice(0, m);
+    }
+    const pastBuilt = resolveCycleStretch(c, pastSlice);
+    if (!pastBuilt) continue;
+
+    const ceSc = scoreWeek(curBuilt.ce, pastBuilt.ce, upToOpt, optCfg);
+    const peSc = scoreWeek(curBuilt.pe, pastBuilt.pe, upToOpt, optCfg);
+    if (!ceSc || !peSc) continue;
+
+    const giftSc = curBuilt.gift && pastBuilt.gift ? scoreWeek(curBuilt.gift, pastBuilt.gift, upToGift, giftCfg) : null;
+    const jointScore = giftSc
+      ? Math.round(0.35 * ceSc.score + 0.35 * peSc.score + 0.30 * giftSc.score)
+      : Math.round(0.50 * ceSc.score + 0.50 * peSc.score);
+
+    scored.push({
+      cycle: c,
+      sliceDays: pastSlice,
+      built: pastBuilt,
+      score: jointScore,
+      ceScore: ceSc.score,
+      peScore: peSc.score,
+      giftScore: giftSc ? giftSc.score : null,
+      ceParts: ceSc.parts,
+      peParts: peSc.parts,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const topMatches = scored.slice(0, cfg.top).map((item) => {
+    const weekStart = dayAt(item.sliceDays[0], cfg);
+    const weekEnd = dayAt(item.sliceDays.at(-1), cfg) + DAY_MS - 1;
+    const outcome = computeSpreadOutcome(store, item.cycle.exp, item.built.atm, item.sliceDays);
+    return {
+      expiry: item.cycle.exp,
+      weekStart,
+      weekEnd,
+      days: item.sliceDays,
+      atm: item.built.atm,
+      ceStrike: item.built.ceStrike,
+      peStrike: item.built.peStrike,
+      ceAnchorSma50: item.built.ce.anchor,
+      peAnchorSma50: item.built.pe.anchor,
+      score: item.score,
+      ceScore: item.ceScore,
+      peScore: item.peScore,
+      giftScore: item.giftScore,
+      ceParts: item.ceParts,
+      peParts: item.peParts,
+      cePath: pathOf(item.built.ce),
+      pePath: pathOf(item.built.pe),
+      outcome,
+    };
+  });
+
+  const value = {
+    ...base,
+    status: 'ok',
+    expiry: target.cycle.exp,
+    weekStart: dayAt(target.sliceDays[0], cfg),
+    weekEnd: dayAt(target.sliceDays.at(-1), cfg) + DAY_MS - 1,
+    tradingDays: m,
+    days: target.sliceDays,
+    lowConfidence: m < 2,
+    cyclesCompared: scored.length,
+    currentMeta: {
+      expiry: target.cycle.exp,
+      atm: curBuilt.atm,
+      ceStrike: curBuilt.ceStrike,
+      peStrike: curBuilt.peStrike,
+      ceLabel: `${curBuilt.ceStrike} CE (50-OTM)`,
+      peLabel: `${curBuilt.peStrike} PE (50-OTM)`,
+      ceAnchorSma50: curBuilt.ce.anchor,
+      peAnchorSma50: curBuilt.pe.anchor,
+    },
+    currentCe: pathOf(curBuilt.ce),
+    currentPe: pathOf(curBuilt.pe),
+    matches: topMatches,
+  };
+  optCache = { key: cacheKey, value };
+  return value;
 }

@@ -15,7 +15,10 @@
  */
 
 import { STRATEGY_SETUPS } from './rules/levelTouch.js';
+import { PA_SETUP_CATALOGUE, PA_INSTRUMENT_MODES } from './rules/priceActionHma.js';
 import { INDICATOR_TYPES } from './indicators.js';
+
+export { PA_SETUP_CATALOGUE, PA_INSTRUMENT_MODES };
 
 export const CONFIG_VERSION = 1;
 
@@ -83,11 +86,39 @@ export const DEFAULT_CROSS_CONFIG = Object.freeze({
   overlay: { enabled: true, type: 'sma', period: 50 },
 });
 
+export const DEFAULT_PA_HMA_CONFIG = Object.freeze({
+  version: CONFIG_VERSION,
+  type: 'price-action-hma',
+  instrument: { token: 291849, symbol: 'GIFTNIFTY', exchange: 'NSEIX' },
+  timeframe: '15minute',
+  trend: { fastType: 'hma', fastPeriod: 50, slowType: 'hma', slowPeriod: 130 },
+  overlay: { enabled: true, type: 'sma', period: 50 },
+  paSetups: ['trend-pullback', 'bos-breakout', 'liquidity-sweep', 'dual-opt-sma50', 'opt-long-sl-break'],
+  pillars: { chopFilter: true, knifeVeto: true, roomToRunGuard: false, climaxCap: true },
+  fractalBars: 3,
+  maxDte: 5,
+  exits: { targetR: 2.2, targetMode: 'r', afterStop: 'flip', trailAtTarget: true },
+  holding: 'expiry',
+  session: { start: '09:30', entryCutoff: '14:45', end: '15:30', exitTime: '15:15' },
+  // 25 hedged lots on Rs 20L Zerodha capital (~Rs 13.6L Zerodha Basket margin, Rs 6.4L free cash buffer; pure 2-leg 300w spread, zero Condor!)
+  risk: { lots: 25, lotSize: 65, minStop: 115, maxStop: 220, sizingMode: 'flat' },
+  execution: 'nifty50',
+  instrumentMode: 'credit-spread',
+  spread: { width: 300, credit: 85 },
+  trade: { long: true, short: true },
+  alerts: { touch: true, confirmed: true },
+});
+
 export const STRATEGY_TYPES = [
   { key: 'level-touch', label: 'Weekly Levels', description: 'Trade touches of last week\'s high, mid and low with a trend filter.' },
   { key: 'hma-cross-pullback', label: 'Cross Pullback', description: 'Fast line crosses the slow line; enter on the pullback to the fast line.' },
+  { key: 'price-action-hma', label: 'Price Action HMA', description: 'Balanced 5-family Price Action (Value Pullbacks, BOS Breakouts, Liquidity Sweeps, Dual-ATM SMA 50 Mirror, Sold-Option Long Stretch-SL Breakdown) with HMA 50/130 + SMA 50 & Zerodha 2-leg weekly spreads.' },
 ];
-export const DEFAULTS_BY_TYPE = { 'level-touch': DEFAULT_CONFIG, 'hma-cross-pullback': DEFAULT_CROSS_CONFIG };
+export const DEFAULTS_BY_TYPE = {
+  'level-touch': DEFAULT_CONFIG,
+  'hma-cross-pullback': DEFAULT_CROSS_CONFIG,
+  'price-action-hma': DEFAULT_PA_HMA_CONFIG,
+};
 export const HOLDING_MODES = ['overnight', 'intraday', 'expiry'];
 export const TARGET_MODES = ['r', 'weekly-fib'];
 export const STOP_MODES = ['exit', 'red-candle', 'flip', 'reverse-touch'];
@@ -110,6 +141,7 @@ export function normalizeConfig(input = {}) {
   const src = input && typeof input === 'object' ? input : {};
   const type = src.type ?? 'level-touch';
   if (type === 'hma-cross-pullback') return normalizeCrossPullback(src);
+  if (type === 'price-action-hma') return normalizePriceActionHma(src);
   if (type !== 'level-touch') {
     return { config: clone(DEFAULT_CONFIG), errors: [{ field: 'type', message: `Unknown strategy type: ${type}` }] };
   }
@@ -256,6 +288,83 @@ function normalizeCrossPullback(src) {
   return { config, errors };
 }
 
+function normalizePriceActionHma(src) {
+  const errors = [];
+  const err = (field, message) => errors.push({ field, message });
+  const d = DEFAULT_PA_HMA_CONFIG;
+  const knownPa = new Set(PA_SETUP_CATALOGUE.map((s) => s.key));
+  const rawSetups = Array.isArray(src.paSetups) ? [...new Set(src.paSetups)] : clone(d.paSetups);
+
+  const config = {
+    version: CONFIG_VERSION,
+    type: 'price-action-hma',
+    instrument: { ...d.instrument, ...(src.instrument || {}) },
+    timeframe: src.timeframe ?? d.timeframe,
+    trend: { ...d.trend, ...(src.trend || {}) },
+    overlay: { ...d.overlay, ...(src.overlay || {}) },
+    paSetups: rawSetups,
+    pillars: {
+      chopFilter: Boolean(src.pillars?.chopFilter ?? d.pillars.chopFilter),
+      knifeVeto: Boolean(src.pillars?.knifeVeto ?? d.pillars.knifeVeto),
+      roomToRunGuard: Boolean(src.pillars?.roomToRunGuard ?? d.pillars.roomToRunGuard),
+      climaxCap: Boolean(src.pillars?.climaxCap ?? d.pillars.climaxCap),
+    },
+    fractalBars: src.fractalBars ?? d.fractalBars,
+    maxDte: src.maxDte ?? d.maxDte,
+    exits: { ...d.exits, ...(src.exits || {}) },
+    holding: src.holding ?? d.holding,
+    session: { ...d.session, ...(src.session || {}) },
+    risk: { ...d.risk, ...(src.risk || {}) },
+    execution: src.execution ?? d.execution,
+    instrumentMode: src.instrumentMode ?? d.instrumentMode,
+    spread: { ...d.spread, ...(src.spread || {}) },
+    trade: { ...d.trade, ...(src.trade || {}) },
+    alerts: { ...d.alerts, ...(src.alerts || {}) },
+  };
+
+  checkInstrument(config, err);
+  checkTrend(config, err);
+  config.overlay.enabled = config.overlay.enabled !== false;
+  if (!INDICATOR_TYPES.includes(config.overlay.type)) err('overlay.type', 'Compass line must be SMA or HMA');
+  if (!isInt(config.overlay.period, 2, 1000)) err('overlay.period', 'Compass line period must be 2–1000');
+
+  const unknown = config.paSetups.filter((k) => !knownPa.has(k));
+  if (unknown.length) err('paSetups', `Unknown price-action setups: ${unknown.join(', ')}`);
+  if (!config.paSetups.length) err('paSetups', 'Enable at least one price-action setup family');
+  config.paSetups = PA_SETUP_CATALOGUE.map((s) => s.key).filter((k) => config.paSetups.includes(k));
+
+  if (!isInt(config.fractalBars, 2, 10)) err('fractalBars', 'Fractal bars must be 2–10');
+  if (!isInt(config.maxDte, 1, 14)) err('maxDte', 'Max DTE must be 1–14 days');
+  checkExits(config.exits, err);
+  if (!HOLDING_MODES.includes(config.holding)) err('holding', 'Holding must be overnight, intraday, or expiry');
+  if (checkTimes(config.session, ['start', 'entryCutoff', 'end', 'exitTime'], err)) {
+    const [st, cu, en, ex] = ['start', 'entryCutoff', 'end', 'exitTime'].map((k) => toMinutes(config.session[k]));
+    if (st >= en) err('session.end', 'Trading hours must end after they start');
+    else {
+      if (cu < st || cu >= en) err('session.entryCutoff', 'New-entry cutoff must be inside trading hours');
+      if (ex <= st || ex > en) err('session.exitTime', 'Exit time must be inside trading hours');
+    }
+  }
+  checkRisk(config, err, true);
+  config.trade = { long: config.trade.long !== false, short: config.trade.short !== false };
+  if (!config.trade.long && !config.trade.short && !config.paSetups.includes('chop-condor')) {
+    err('trade', 'Enable at least longs, shorts, or Dual-Theta-Chop Condor');
+  }
+  if (!EXECUTION_MODES.includes(config.execution)) err('execution', 'Execution must be "signal" or "nifty50"');
+  if (!PA_INSTRUMENT_MODES.includes(config.instrumentMode)) {
+    err('instrumentMode', `Instrument mode must be one of ${PA_INSTRUMENT_MODES.join(', ')}`);
+  }
+  const w = Number(config.spread.width);
+  if (!isInt(w, 50, 1000)) err('spread.width', 'Spread wing width must be 50–1000 pts');
+  config.spread.width = w;
+  const cr = Number(config.spread.credit);
+  if (!Number.isFinite(cr) || cr < 5 || cr > 500) err('spread.credit', 'Assumed credit must be 5–500 pts');
+  config.spread.credit = Math.round(cr * 100) / 100;
+  config.alerts.touch = !!config.alerts.touch;
+  config.alerts.confirmed = config.alerts.confirmed !== false;
+  return { config, errors };
+}
+
 function normalizeLevelTouch(src) {
   const errors = [];
   const err = (field, message) => errors.push({ field, message });
@@ -314,6 +423,20 @@ export function describeTrend(t) {
 /** Human summary for list rows, e.g. "GIFTNIFTY · 15m · HMA 50/200 · 6 setups". */
 export function describeConfig(c) {
   const tf = c.timeframe === 'minute' ? '1m' : c.timeframe.replace('minute', 'm');
+  if (c.type === 'price-action-hma') {
+    const ma = `${INDICATOR_LABEL[c.overlay?.type || 'sma']} ${c.overlay?.period || 50}`;
+    const modeTag = {
+      index: 'Index',
+      'credit-spread': `${c.spread?.width || 300}w Credit Spread`,
+      'condor-adjusted': `${c.spread?.width || 300}w Spread + Condor`,
+      'ironfly-defend': `${c.spread?.width || 300}w Spread + Iron Fly`,
+      'adaptive-hedged': 'Adaptive Hedged',
+    }[c.instrumentMode] || c.instrumentMode;
+    const execTag = c.execution === 'nifty50' ? ' · on NIFTY 50' : '';
+    const dteTag = c.instrumentMode !== 'index' && c.maxDte ? ` · DTE ≤ ${c.maxDte}d` : '';
+    const flipTag = c.exits?.afterStop === 'flip' ? ' · guarded flip' : '';
+    return `${c.instrument.symbol} · ${tf} · PA (${describeTrend(c.trend)} + ${ma}) · ${c.paSetups?.length || 0} families · ${modeTag}${flipTag}${dteTag}${execTag} · ${c.holding}`;
+  }
   if (c.type === 'hma-cross-pullback') {
     const rules = (exits, risk) => {
       const targetTag = exits.targetMode === 'weekly-fib' ? 'weekly fib' : `${exits.targetR}R`;

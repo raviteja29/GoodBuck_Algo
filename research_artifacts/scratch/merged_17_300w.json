@@ -1,0 +1,1519 @@
+[
+  {
+    "no": 1,
+    "expiry": "2026-09-01",
+    "entryTs": "2026-08-27 12:30",
+    "exitTs": "2026-09-01 13:45",
+    "sellSymbol": "NSE:NIFTY2690124200CE",
+    "buySymbol": "NSE:NIFTY2690124500CE",
+    "oppSymbol": "NSE:NIFTY2690124200PE",
+    "sellEntry": {
+      "c": 127.25,
+      "hma50": 114.25,
+      "hma130": 177.53,
+      "sma50": 184.6
+    },
+    "buyEntry": {
+      "c": 24.7,
+      "hma50": 21.08,
+      "hma130": 39.51,
+      "sma50": 45.4
+    },
+    "oppEntry": {
+      "c": 79.85,
+      "hma50": 92.48,
+      "hma130": 55.58,
+      "sma50": 66.99
+    },
+    "sellExit": {
+      "c": 2.35,
+      "hma50": 2.17,
+      "hma130": -6.37,
+      "sma50": 30.19
+    },
+    "buyExit": {
+      "c": 0.8,
+      "hma50": -0.04,
+      "hma130": -4.74,
+      "sma50": 3.52
+    },
+    "oppExit": {
+      "c": 198.25,
+      "hma50": 113.44,
+      "hma130": 140.8,
+      "sma50": 130.85
+    },
+    "credit": 102.55,
+    "debit": 1.55,
+    "pnl": 101.0,
+    "side": "short",
+    "giftEntry": {
+      "ist": "2026-08-27 12:30",
+      "o": 24288.0,
+      "h": 24321.0,
+      "l": 24277.5,
+      "c": 24318.5,
+      "hma50": 24294.0,
+      "hma130": 24297.93,
+      "sma50": 24334.86
+    },
+    "niftyEntry": {
+      "ist": "2026-08-27 12:30",
+      "o": 24158.0,
+      "h": 24177.4,
+      "l": 24150.2,
+      "c": 24173.0,
+      "hma50": 24161.01,
+      "hma130": 24242.62,
+      "sma50": 24238.11
+    },
+    "niftyExit": {
+      "ist": "2026-09-01 13:45",
+      "o": 24034.9,
+      "h": 24034.95,
+      "l": 23987.85,
+      "c": 24000.15,
+      "hma50": 24090.55,
+      "hma130": 24031.99,
+      "sma50": 24065.32
+    },
+    "sell_h50_lt_h130": true,
+    "sell_h50_lt_sma50": true,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": true,
+    "opp_h50_gt_sma50": true,
+    "gift_trend": "down",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "up",
+    "nifty_align": true
+  },
+  {
+    "no": 2,
+    "expiry": "2026-09-08",
+    "entryTs": "2026-09-03 09:15",
+    "exitTs": "2026-09-07 09:15",
+    "sellSymbol": "NSE:NIFTY2690823950PE",
+    "buySymbol": "NSE:NIFTY2690823650PE",
+    "oppSymbol": "NSE:NIFTY2690823900CE",
+    "sellEntry": {
+      "c": 78.0,
+      "hma50": 162.88,
+      "hma130": 146.6,
+      "sma50": 117.29
+    },
+    "buyEntry": {
+      "c": 17.5,
+      "hma50": 49.63,
+      "hma130": 43.51,
+      "sma50": 34.61
+    },
+    "oppEntry": {
+      "c": 184.75,
+      "hma50": 118.44,
+      "hma130": 126.8,
+      "sma50": 192.07
+    },
+    "sellExit": {
+      "c": 142.35,
+      "hma50": 71.8,
+      "hma130": 83.84,
+      "sma50": 91.91
+    },
+    "buyExit": {
+      "c": 14.6,
+      "hma50": 10.1,
+      "hma130": 12.62,
+      "sma50": 17.66
+    },
+    "oppExit": {
+      "c": 48.15,
+      "hma50": 136.77,
+      "hma130": 122.7,
+      "sma50": 143.51
+    },
+    "credit": 60.5,
+    "debit": 127.75,
+    "pnl": -67.25,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-09-03 09:15",
+      "o": 24078.0,
+      "h": 24099.5,
+      "l": 24051.5,
+      "c": 24074.0,
+      "hma50": 24102.07,
+      "hma130": 24101.68,
+      "sma50": 24078.89
+    },
+    "niftyEntry": {
+      "ist": "2026-09-03 09:15",
+      "o": 23997.95,
+      "h": 24025.4,
+      "l": 23955.35,
+      "c": 23982.2,
+      "hma50": 23825.51,
+      "hma130": 23874.29,
+      "sma50": 23954.15
+    },
+    "niftyExit": {
+      "ist": "2026-09-07 09:15",
+      "o": 23883.15,
+      "h": 23890.0,
+      "l": 23818.5,
+      "c": 23828.65,
+      "hma50": 23949.24,
+      "hma130": 23925.41,
+      "sma50": 23939.63
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "up",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "down",
+    "nifty_align": false
+  },
+  {
+    "no": 3,
+    "expiry": "2026-09-08",
+    "entryTs": "2026-09-07 09:15",
+    "exitTs": "2026-09-08 15:15",
+    "sellSymbol": "NSE:NIFTY2690823900CE",
+    "buySymbol": "NSE:NIFTY2690824200CE",
+    "oppSymbol": "NSE:NIFTY2690823950PE",
+    "sellEntry": {
+      "c": 48.15,
+      "hma50": 136.77,
+      "hma130": 122.7,
+      "sma50": 143.51
+    },
+    "buyEntry": {
+      "c": 5.45,
+      "hma50": 18.06,
+      "hma130": 11.67,
+      "sma50": 25.73
+    },
+    "oppEntry": {
+      "c": 142.35,
+      "hma50": 71.8,
+      "hma130": 83.84,
+      "sma50": 91.91
+    },
+    "sellExit": {
+      "c": 0.05,
+      "hma50": -7.15,
+      "hma130": -17.11,
+      "sma50": 21.64
+    },
+    "buyExit": {
+      "c": 0.05,
+      "hma50": -0.33,
+      "hma130": -5.22,
+      "sma50": 2.69
+    },
+    "oppExit": {
+      "c": 315.55,
+      "hma50": 317.44,
+      "hma130": 262.55,
+      "sma50": 216.86
+    },
+    "credit": 42.7,
+    "debit": 0.0,
+    "pnl": 42.7,
+    "side": "short",
+    "giftEntry": {
+      "ist": "2026-09-07 09:15",
+      "o": 23947.5,
+      "h": 23947.5,
+      "l": 23890.0,
+      "c": 23894.0,
+      "hma50": 23963.65,
+      "hma130": 23976.41,
+      "sma50": 23990.67
+    },
+    "niftyEntry": {
+      "ist": "2026-09-07 09:15",
+      "o": 23883.15,
+      "h": 23890.0,
+      "l": 23818.5,
+      "c": 23828.65,
+      "hma50": 23949.24,
+      "hma130": 23925.41,
+      "sma50": 23939.63
+    },
+    "niftyExit": {
+      "ist": "2026-09-08 15:15",
+      "o": 23640.05,
+      "h": 23640.05,
+      "l": 23635.1,
+      "c": 23635.1,
+      "hma50": 23621.72,
+      "hma130": 23647.4,
+      "sma50": 23719.5
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": true,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "down",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "down",
+    "nifty_align": false
+  },
+  {
+    "no": 4,
+    "expiry": "2026-09-22",
+    "entryTs": "2026-09-17 11:00",
+    "exitTs": "2026-09-21 11:45",
+    "sellSymbol": "NSE:NIFTY2692223150PE",
+    "buySymbol": "NSE:NIFTY2692222850PE",
+    "oppSymbol": "NSE:NIFTY2692223100CE",
+    "sellEntry": {
+      "c": 95.95,
+      "hma50": 90.91,
+      "hma130": 121.28,
+      "sma50": 113.25
+    },
+    "buyEntry": {
+      "c": 29.65,
+      "hma50": 31.84,
+      "hma130": 46.34,
+      "sma50": 44.67
+    },
+    "oppEntry": {
+      "c": 212.4,
+      "hma50": 247.54,
+      "hma130": 212.4,
+      "sma50": 258.64
+    },
+    "sellExit": {
+      "c": 10.5,
+      "hma50": 10.25,
+      "hma130": 13.86,
+      "sma50": 39.46
+    },
+    "buyExit": {
+      "c": 3.25,
+      "hma50": 2.35,
+      "hma130": -1.52,
+      "sma50": 10.18
+    },
+    "oppExit": {
+      "c": 323.2,
+      "hma50": 298.24,
+      "hma130": 270.56,
+      "sma50": 270.75
+    },
+    "credit": 66.3,
+    "debit": 7.25,
+    "pnl": 59.05,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-09-17 11:00",
+      "o": 23285.5,
+      "h": 23285.5,
+      "l": 23223.5,
+      "c": 23239.0,
+      "hma50": 23260.86,
+      "hma130": 23230.89,
+      "sma50": 23242.85
+    },
+    "niftyEntry": {
+      "ist": "2026-09-17 11:00",
+      "o": 23268.45,
+      "h": 23268.9,
+      "l": 23210.3,
+      "c": 23224.05,
+      "hma50": 23257.47,
+      "hma130": 23199.87,
+      "sma50": 23246.26
+    },
+    "niftyExit": {
+      "ist": "2026-09-21 11:45",
+      "o": 23402.5,
+      "h": 23431.3,
+      "l": 23394.5,
+      "c": 23425.45,
+      "hma50": 23394.81,
+      "hma130": 23357.49,
+      "sma50": 23333.09
+    },
+    "sell_h50_lt_h130": true,
+    "sell_h50_lt_sma50": true,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": true,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "down",
+    "gift_trend_align": false,
+    "gift_sma_between": true,
+    "nifty_trend": "down",
+    "nifty_align": true
+  },
+  {
+    "no": 5,
+    "expiry": "2026-09-29",
+    "entryTs": "2026-09-23 09:15",
+    "exitTs": "2026-09-24 09:15",
+    "sellSymbol": "NSE:NIFTY26SEP23300PE",
+    "buySymbol": "NSE:NIFTY26SEP23000PE",
+    "oppSymbol": "NSE:NIFTY26SEP23250CE",
+    "sellEntry": {
+      "c": 83.2,
+      "hma50": 100.58,
+      "hma130": 68.59,
+      "sma50": 92.57
+    },
+    "buyEntry": {
+      "c": 22.0,
+      "hma50": 28.87,
+      "hma130": 13.65,
+      "sma50": 29.88
+    },
+    "oppEntry": {
+      "c": 208.3,
+      "hma50": 189.04,
+      "hma130": 227.55,
+      "sma50": 234.57
+    },
+    "sellExit": {
+      "c": 127.0,
+      "hma50": 46.93,
+      "hma130": 54.6,
+      "sma50": 77.71
+    },
+    "buyExit": {
+      "c": 32.0,
+      "hma50": 11.8,
+      "hma130": 10.41,
+      "sma50": 22.16
+    },
+    "oppExit": {
+      "c": 122.5,
+      "hma50": 259.34,
+      "hma130": 232.25,
+      "sma50": 226.3
+    },
+    "credit": 61.2,
+    "debit": 95.0,
+    "pnl": -33.8,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-09-23 09:15",
+      "o": 23386.5,
+      "h": 23429.5,
+      "l": 23364.5,
+      "c": 23383.5,
+      "hma50": 23348.91,
+      "hma130": 23317.49,
+      "sma50": 23352.92
+    },
+    "niftyEntry": {
+      "ist": "2026-09-23 09:15",
+      "o": 23352.15,
+      "h": 23414.55,
+      "l": 23351.75,
+      "c": 23367.85,
+      "hma50": 23338.59,
+      "hma130": 23421.03,
+      "sma50": 23395.46
+    },
+    "niftyExit": {
+      "ist": "2026-09-24 09:15",
+      "o": 23221.8,
+      "h": 23281.95,
+      "l": 23205.45,
+      "c": 23260.2,
+      "hma50": 23453.9,
+      "hma130": 23425.17,
+      "sma50": 23397.91
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "down",
+    "gift_trend_align": false,
+    "gift_sma_between": false,
+    "nifty_trend": "up",
+    "nifty_align": false
+  },
+  {
+    "no": 6,
+    "expiry": "2026-09-29",
+    "entryTs": "2026-09-24 09:15",
+    "exitTs": "2026-09-28 09:15",
+    "sellSymbol": "NSE:NIFTY26SEP23300CE",
+    "buySymbol": "NSE:NIFTY26SEP23600CE",
+    "oppSymbol": "NSE:NIFTY26SEP23350PE",
+    "sellEntry": {
+      "c": 96.75,
+      "hma50": 219.77,
+      "hma130": 194.93,
+      "sma50": 190.69
+    },
+    "buyEntry": {
+      "c": 16.35,
+      "hma50": 52.21,
+      "hma130": 43.15,
+      "sma50": 46.63
+    },
+    "oppEntry": {
+      "c": 155.3,
+      "hma50": 59.84,
+      "hma130": 70.26,
+      "sma50": 95.19
+    },
+    "sellExit": {
+      "c": 8.2,
+      "hma50": 34.1,
+      "hma130": 10.39,
+      "sma50": 53.41
+    },
+    "buyExit": {
+      "c": 2.7,
+      "hma50": 4.84,
+      "hma130": -2.49,
+      "sma50": 9.64
+    },
+    "oppExit": {
+      "c": 413.3,
+      "hma50": 243.51,
+      "hma130": 286.98,
+      "sma50": 242.48
+    },
+    "credit": 80.4,
+    "debit": 5.5,
+    "pnl": 74.9,
+    "side": "short",
+    "giftEntry": {
+      "ist": "2026-09-24 09:15",
+      "o": 23277.5,
+      "h": 23309.0,
+      "l": 23240.0,
+      "c": 23260.5,
+      "hma50": 23265.11,
+      "hma130": 23313.81,
+      "sma50": 23339.84
+    },
+    "niftyEntry": {
+      "ist": "2026-09-24 09:15",
+      "o": 23221.8,
+      "h": 23281.95,
+      "l": 23205.45,
+      "c": 23260.2,
+      "hma50": 23453.9,
+      "hma130": 23425.17,
+      "sma50": 23397.91
+    },
+    "niftyExit": {
+      "ist": "2026-09-28 09:15",
+      "o": 23064.9,
+      "h": 23080.25,
+      "l": 22905.25,
+      "c": 22908.6,
+      "hma50": 23065.59,
+      "hma130": 23027.98,
+      "sma50": 23117.28
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "down",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "up",
+    "nifty_align": false
+  },
+  {
+    "no": 7,
+    "expiry": "2026-10-06",
+    "entryTs": "2026-10-05 09:15",
+    "exitTs": "2026-10-06 15:15",
+    "sellSymbol": "NSE:NIFTY26O0622500PE",
+    "buySymbol": "NSE:NIFTY26O0622200PE",
+    "oppSymbol": "NSE:NIFTY26O0622450CE",
+    "sellEntry": {
+      "c": 59.65,
+      "hma50": 210.65,
+      "hma130": 135.38,
+      "sma50": 105.48
+    },
+    "buyEntry": {
+      "c": 13.55,
+      "hma50": 73.75,
+      "hma130": 42.03,
+      "sma50": 34.01
+    },
+    "oppEntry": {
+      "c": 194.5,
+      "hma50": 77.17,
+      "hma130": 170.86,
+      "sma50": 242.26
+    },
+    "sellExit": {
+      "c": 0.05,
+      "hma50": -16.22,
+      "hma130": 27.57,
+      "sma50": 45.57
+    },
+    "buyExit": {
+      "c": 0.05,
+      "hma50": -3.32,
+      "hma130": 2.4,
+      "sma50": 8.94
+    },
+    "oppExit": {
+      "c": 326.7,
+      "hma50": 280.99,
+      "hma130": 171.76,
+      "sma50": 191.78
+    },
+    "credit": 46.1,
+    "debit": 0.0,
+    "pnl": 46.1,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-10-05 09:15",
+      "o": 22614.5,
+      "h": 22680.0,
+      "l": 22604.5,
+      "c": 22672.5,
+      "hma50": 22633.59,
+      "hma130": 22608.16,
+      "sma50": 22605.52
+    },
+    "niftyEntry": {
+      "ist": "2026-10-05 09:15",
+      "o": 22532.4,
+      "h": 22571.3,
+      "l": 22506.35,
+      "c": 22568.95,
+      "hma50": 22316.87,
+      "hma130": 22457.65,
+      "sma50": 22579.92
+    },
+    "niftyExit": {
+      "ist": "2026-10-06 15:15",
+      "o": 22717.7,
+      "h": 22776.1,
+      "l": 22717.7,
+      "c": 22776.1,
+      "hma50": 22753.37,
+      "hma130": 22603.15,
+      "sma50": 22598.48
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "up",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "down",
+    "nifty_align": false
+  },
+  {
+    "no": 8,
+    "expiry": "2026-10-19",
+    "entryTs": "2026-10-14 09:15",
+    "exitTs": "2026-10-15 10:00",
+    "sellSymbol": "NSE:NIFTY26O1922750CE",
+    "buySymbol": "NSE:NIFTY26O1923050CE",
+    "oppSymbol": "NSE:NIFTY26O1922800PE",
+    "sellEntry": {
+      "c": 122.7,
+      "hma50": 118.71,
+      "hma130": 77.02,
+      "sma50": 79.89
+    },
+    "buyEntry": {
+      "c": 29.3,
+      "hma50": 26.69,
+      "hma130": 15.26,
+      "sma50": 19.69
+    },
+    "oppEntry": {
+      "c": 205.15,
+      "hma50": 179.87,
+      "hma130": 295.36,
+      "sma50": 340.02
+    },
+    "sellExit": {
+      "c": 230.65,
+      "hma50": 94.6,
+      "hma130": 114.53,
+      "sma50": 109.49
+    },
+    "buyExit": {
+      "c": 67.5,
+      "hma50": 23.01,
+      "hma130": 26.71,
+      "sma50": 26.63
+    },
+    "oppExit": {
+      "c": 94.1,
+      "hma50": 228.73,
+      "hma130": 176.33,
+      "sma50": 223.63
+    },
+    "credit": 93.4,
+    "debit": 163.15,
+    "pnl": -69.75,
+    "side": "short",
+    "giftEntry": {
+      "ist": "2026-10-14 09:15",
+      "o": 22756.5,
+      "h": 22806.5,
+      "l": 22709.0,
+      "c": 22716.0,
+      "hma50": 22762.19,
+      "hma130": 22850.34,
+      "sma50": 22776.68
+    },
+    "niftyEntry": {
+      "ist": "2026-10-14 09:15",
+      "o": 22715.75,
+      "h": 22752.3,
+      "l": 22663.8,
+      "c": 22686.95,
+      "hma50": 22634.84,
+      "hma130": 22509.09,
+      "sma50": 22480.06
+    },
+    "niftyExit": {
+      "ist": "2026-10-15 10:00",
+      "o": 22850.0,
+      "h": 22904.4,
+      "l": 22848.05,
+      "c": 22901.5,
+      "hma50": 22681.3,
+      "hma130": 22702.49,
+      "sma50": 22636.87
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "up",
+    "gift_trend_align": false,
+    "gift_sma_between": true,
+    "nifty_trend": "up",
+    "nifty_align": false
+  },
+  {
+    "no": 9,
+    "expiry": "2026-10-19",
+    "entryTs": "2026-10-15 10:00",
+    "exitTs": "2026-10-15 13:30",
+    "sellSymbol": "NSE:NIFTY26O1922850PE",
+    "buySymbol": "NSE:NIFTY26O1922550PE",
+    "oppSymbol": "NSE:NIFTY26O1922800CE",
+    "sellEntry": {
+      "c": 111.5,
+      "hma50": 262.63,
+      "hma130": 208.95,
+      "sma50": 256.09
+    },
+    "buyEntry": {
+      "c": 37.6,
+      "hma50": 100.58,
+      "hma130": 66.04,
+      "sma50": 103.82
+    },
+    "oppEntry": {
+      "c": 192.0,
+      "hma50": 76.42,
+      "hma130": 92.64,
+      "sma50": 88.95
+    },
+    "sellExit": {
+      "c": 61.2,
+      "hma50": 80.06,
+      "hma130": 124.76,
+      "sma50": 192.37
+    },
+    "buyExit": {
+      "c": 23.5,
+      "hma50": 27.63,
+      "hma130": 29.88,
+      "sma50": 74.14
+    },
+    "oppExit": {
+      "c": 293.55,
+      "hma50": 243.42,
+      "hma130": 162.84,
+      "sma50": 139.54
+    },
+    "credit": 73.9,
+    "debit": 37.7,
+    "pnl": 36.2,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-10-15 10:00",
+      "o": 22863.5,
+      "h": 22920.0,
+      "l": 22861.0,
+      "c": 22920.0,
+      "hma50": 22680.6,
+      "hma130": 22563.88,
+      "sma50": 22601.3
+    },
+    "niftyEntry": {
+      "ist": "2026-10-15 10:00",
+      "o": 22850.0,
+      "h": 22904.4,
+      "l": 22848.05,
+      "c": 22901.5,
+      "hma50": 22681.3,
+      "hma130": 22702.49,
+      "sma50": 22636.87
+    },
+    "niftyExit": {
+      "ist": "2026-10-15 13:30",
+      "o": 23027.55,
+      "h": 23056.4,
+      "l": 23016.0,
+      "c": 23042.7,
+      "hma50": 22991.22,
+      "hma130": 22874.29,
+      "sma50": 22762.97
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "down",
+    "gift_trend_align": false,
+    "gift_sma_between": true,
+    "nifty_trend": "up",
+    "nifty_align": false
+  },
+  {
+    "no": 10,
+    "expiry": "2026-10-27",
+    "entryTs": "2026-10-26 09:45",
+    "exitTs": "2026-10-27 15:15",
+    "sellSymbol": "NSE:NIFTY26OCT22600PE",
+    "buySymbol": "NSE:NIFTY26OCT22300PE",
+    "oppSymbol": "NSE:NIFTY26OCT22550CE",
+    "sellEntry": {
+      "c": 83.0,
+      "hma50": 184.39,
+      "hma130": 180.19,
+      "sma50": 144.66
+    },
+    "buyEntry": {
+      "c": 26.0,
+      "hma50": 62.36,
+      "hma130": 61.87,
+      "sma50": 49.95
+    },
+    "oppEntry": {
+      "c": 233.85,
+      "hma50": 117.98,
+      "hma130": 101.9,
+      "sma50": 194.28
+    },
+    "sellExit": {
+      "c": 0.05,
+      "hma50": -6.45,
+      "hma130": 11.84,
+      "sma50": 45.48
+    },
+    "buyExit": {
+      "c": 0.1,
+      "hma50": -4.17,
+      "hma130": -1.16,
+      "sma50": 11.75
+    },
+    "oppExit": {
+      "c": 199.4,
+      "hma50": 185.79,
+      "hma130": 194.76,
+      "sma50": 204.18
+    },
+    "credit": 57.0,
+    "debit": -0.05,
+    "pnl": 57.05,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-10-26 09:45",
+      "o": 22534.5,
+      "h": 22754.5,
+      "l": 22511.0,
+      "c": 22729.5,
+      "hma50": 22595.5,
+      "hma130": 22539.8,
+      "sma50": 22577.99
+    },
+    "niftyEntry": {
+      "ist": "2026-10-26 09:45",
+      "o": 22462.2,
+      "h": 22659.1,
+      "l": 22444.25,
+      "c": 22636.45,
+      "hma50": 22446.78,
+      "hma130": 22435.16,
+      "sma50": 22579.31
+    },
+    "niftyExit": {
+      "ist": "2026-10-27 15:15",
+      "o": 22760.75,
+      "h": 22760.75,
+      "l": 22749.75,
+      "c": 22749.75,
+      "hma50": 22755.95,
+      "hma130": 22713.21,
+      "sma50": 22684.31
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": true,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "down",
+    "gift_trend_align": false,
+    "gift_sma_between": true,
+    "nifty_trend": "down",
+    "nifty_align": true
+  },
+  {
+    "no": 11,
+    "expiry": "2026-11-03",
+    "entryTs": "2026-10-29 12:45",
+    "exitTs": "2026-11-03 09:15",
+    "sellSymbol": "NSE:NIFTY26N0322800PE",
+    "buySymbol": "NSE:NIFTY26N0322500PE",
+    "oppSymbol": "NSE:NIFTY26N0322750CE",
+    "sellEntry": {
+      "c": 127.6,
+      "hma50": 118.63,
+      "hma130": 186.65,
+      "sma50": 223.15
+    },
+    "buyEntry": {
+      "c": 42.9,
+      "hma50": 37.74,
+      "hma130": 72.14,
+      "sma50": 100.64
+    },
+    "oppEntry": {
+      "c": 195.3,
+      "hma50": 209.18,
+      "hma130": 163.08,
+      "sma50": 170.43
+    },
+    "sellExit": {
+      "c": 2.0,
+      "hma50": -4.11,
+      "hma130": -29.15,
+      "sma50": 29.02
+    },
+    "buyExit": {
+      "c": 1.55,
+      "hma50": 0.18,
+      "hma130": -16.18,
+      "sma50": 9.34
+    },
+    "oppExit": {
+      "c": 862.55,
+      "hma50": 595.84,
+      "hma130": 545.35,
+      "sma50": 445.29
+    },
+    "credit": 84.7,
+    "debit": 0.45,
+    "pnl": 84.25,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-10-29 12:45",
+      "o": 22897.5,
+      "h": 22897.5,
+      "l": 22847.5,
+      "c": 22881.5,
+      "hma50": 22878.51,
+      "hma130": 22803.65,
+      "sma50": 22774.45
+    },
+    "niftyEntry": {
+      "ist": "2026-10-29 12:45",
+      "o": 22840.3,
+      "h": 22841.85,
+      "l": 22799.35,
+      "c": 22829.95,
+      "hma50": 22851.49,
+      "hma130": 22765.3,
+      "sma50": 22713.51
+    },
+    "niftyExit": {
+      "ist": "2026-11-03 09:15",
+      "o": 23582.25,
+      "h": 23628.3,
+      "l": 23482.8,
+      "c": 23620.25,
+      "hma50": 23371.26,
+      "hma130": 23341.58,
+      "sma50": 23179.76
+    },
+    "sell_h50_lt_h130": true,
+    "sell_h50_lt_sma50": true,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": true,
+    "opp_h50_gt_sma50": true,
+    "gift_trend": "up",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "up",
+    "nifty_align": true
+  },
+  {
+    "no": 12,
+    "expiry": "2026-11-09",
+    "entryTs": "2026-11-04 12:15",
+    "exitTs": "2026-11-06 13:30",
+    "sellSymbol": "NSE:NIFTY26N0923750PE",
+    "buySymbol": "NSE:NIFTY26N0923450PE",
+    "oppSymbol": "NSE:NIFTY26N0923700CE",
+    "sellEntry": {
+      "c": 152.45,
+      "hma50": 128.0,
+      "hma130": 277.79,
+      "sma50": 269.57
+    },
+    "buyEntry": {
+      "c": 56.7,
+      "hma50": 46.02,
+      "hma130": 25.8,
+      "sma50": 133.4
+    },
+    "oppEntry": {
+      "c": 232.6,
+      "hma50": 265.38,
+      "hma130": 231.59,
+      "sma50": 166.51
+    },
+    "sellExit": {
+      "c": 8.85,
+      "hma50": 6.99,
+      "hma130": -57.8,
+      "sma50": 22.42
+    },
+    "buyExit": {
+      "c": 5.5,
+      "hma50": 4.24,
+      "hma130": -31.86,
+      "sma50": 9.82
+    },
+    "oppExit": {
+      "c": 1090.0,
+      "hma50": 1009.27,
+      "hma130": 991.48,
+      "sma50": 773.15
+    },
+    "credit": 95.75,
+    "debit": 3.35,
+    "pnl": 92.4,
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-11-04 12:15",
+      "o": 23751.0,
+      "h": 23837.0,
+      "l": 23732.0,
+      "c": 23837.0,
+      "hma50": 23825.64,
+      "hma130": 23814.91,
+      "sma50": 23780.24
+    },
+    "niftyEntry": {
+      "ist": "2026-11-04 12:15",
+      "o": 23754.25,
+      "h": 23819.6,
+      "l": 23737.45,
+      "c": 23815.7,
+      "hma50": 23883.11,
+      "hma130": 23890.29,
+      "sma50": 23627.73
+    },
+    "niftyExit": {
+      "ist": "2026-11-06 13:30",
+      "o": 24727.2,
+      "h": 24780.4,
+      "l": 24725.4,
+      "c": 24780.4,
+      "hma50": 24722.06,
+      "hma130": 24754.61,
+      "sma50": 24444.91
+    },
+    "sell_h50_lt_h130": true,
+    "sell_h50_lt_sma50": true,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": true,
+    "opp_h50_gt_sma50": true,
+    "gift_trend": "up",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "up",
+    "nifty_align": false
+  },
+  {
+    "no": 13,
+    "expiry": "2026-11-23",
+    "entryTs": "2026-11-18 09:15",
+    "exitTs": "2026-11-18 09:30",
+    "sellSymbol": "NSE:NIFTY26NOV25350CE",
+    "buySymbol": "NSE:NIFTY26NOV25650CE",
+    "oppSymbol": "NSE:NIFTY26NOV25400PE",
+    "sellEntry": {
+      "c": 151.7,
+      "hma50": 262.37,
+      "hma130": 214.26,
+      "sma50": 206.41
+    },
+    "buyEntry": {
+      "c": 56.65,
+      "hma50": 113.05,
+      "hma130": 84.73,
+      "sma50": 88.7
+    },
+    "oppEntry": null,
+    "sellExit": {
+      "c": 100.05,
+      "hma50": 114.85,
+      "hma130": 188.32,
+      "sma50": 191.76
+    },
+    "buyExit": {
+      "c": 46.2,
+      "hma50": 54.54,
+      "hma130": 77.12,
+      "sma50": 82.42
+    },
+    "oppExit": null,
+    "credit": 95.05,
+    "debit": 53.85,
+    "pnl": 41.2,
+    "exitReason": "target",
+    "setupName": "Short \u00b7 first touch",
+    "side": "short",
+    "giftEntry": {
+      "ist": "2026-11-18 09:15",
+      "o": 25275.5,
+      "h": 25374.5,
+      "l": 25270.5,
+      "c": 25285.0,
+      "hma50": 25271.96,
+      "hma130": 25299.25,
+      "sma50": 25324.25
+    },
+    "niftyEntry": {
+      "ist": "2026-11-18 09:15",
+      "o": 25323.15,
+      "h": 25390.8,
+      "l": 25281.8,
+      "c": 25293.95,
+      "hma50": 25485.52,
+      "hma130": 25388.18,
+      "sma50": 25334.85
+    },
+    "niftyExit": {
+      "ist": "2026-11-18 09:30",
+      "o": 25293.7,
+      "h": 25336.55,
+      "l": 25227.55,
+      "c": 25231.75,
+      "hma50": 25473.93,
+      "hma130": 25392.4,
+      "sma50": 25333.51
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": null,
+    "opp_h50_gt_sma50": null,
+    "gift_trend": "down",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "up",
+    "nifty_align": false
+  },
+  {
+    "no": 14,
+    "expiry": "2026-11-23",
+    "entryTs": "2026-11-20 09:45",
+    "exitTs": "2026-11-20 11:45",
+    "sellSymbol": "NSE:NIFTY26NOV25550CE",
+    "buySymbol": "NSE:NIFTY26NOV25850CE",
+    "oppSymbol": "NSE:NIFTY26NOV25600PE",
+    "sellEntry": {
+      "c": 106.7,
+      "hma50": 102.1,
+      "hma130": 57.96,
+      "sma50": 68.92
+    },
+    "buyEntry": {
+      "c": 26.3,
+      "hma50": 22.78,
+      "hma130": 10.53,
+      "sma50": 18.62
+    },
+    "oppEntry": {
+      "c": 193.45,
+      "hma50": 174.39,
+      "hma130": 300.76,
+      "sma50": 335.04
+    },
+    "sellExit": {
+      "c": 150.55,
+      "hma50": 118.92,
+      "hma130": 69.67,
+      "sma50": 76.76
+    },
+    "buyExit": {
+      "c": 36.8,
+      "hma50": 28.01,
+      "hma130": 12.48,
+      "sma50": 19.41
+    },
+    "oppExit": {
+      "c": 118.7,
+      "hma50": 143.17,
+      "hma130": 254.61,
+      "sma50": 296.53
+    },
+    "credit": 80.4,
+    "debit": 113.75,
+    "pnl": -33.35,
+    "side": "short",
+    "giftEntry": {
+      "ist": "2026-11-20 09:45",
+      "o": 25443.5,
+      "h": 25507.0,
+      "l": 25431.5,
+      "c": 25492.0,
+      "hma50": 25351.36,
+      "hma130": 25472.77,
+      "sma50": 25438.75
+    },
+    "niftyEntry": {
+      "ist": "2026-11-20 09:45",
+      "o": 25491.1,
+      "h": 25543.65,
+      "l": 25474.55,
+      "c": 25524.35,
+      "hma50": 25476.45,
+      "hma130": 25334.98,
+      "sma50": 25305.64
+    },
+    "niftyExit": {
+      "ist": "2026-11-20 11:45",
+      "o": 25572.9,
+      "h": 25625.3,
+      "l": 25552.8,
+      "c": 25617.9,
+      "hma50": 25565.91,
+      "hma130": 25398.2,
+      "sma50": 25353.18
+    },
+    "sell_h50_lt_h130": false,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "up",
+    "gift_trend_align": false,
+    "gift_sma_between": true,
+    "nifty_trend": "up",
+    "nifty_align": false
+  },
+  {
+    "no": 15,
+    "expiry": "2026-11-23",
+    "entryTs": "2026-11-20 11:45",
+    "exitTs": "2026-11-20 15:00",
+    "sellSymbol": "NSE:NIFTY26NOV25550PE",
+    "buySymbol": "NSE:NIFTY26NOV25250PE",
+    "oppSymbol": "NSE:NIFTY26NOV25500CE",
+    "sellEntry": {
+      "c": 95.95,
+      "hma50": 115.76,
+      "hma130": 219.85,
+      "sma50": 261.31
+    },
+    "buyEntry": {
+      "c": 25.55,
+      "hma50": 22.73,
+      "hma130": 74.67,
+      "sma50": 105.36
+    },
+    "oppEntry": null,
+    "sellExit": {
+      "c": 39.5,
+      "hma50": 36.75,
+      "hma130": 114.96,
+      "sma50": 176.53
+    },
+    "buyExit": {
+      "c": 13.65,
+      "hma50": 5.47,
+      "hma130": 27.5,
+      "sma50": 62.45
+    },
+    "oppExit": null,
+    "credit": 70.4,
+    "debit": 25.85,
+    "pnl": 44.55,
+    "exitReason": "target",
+    "setupName": "Long \u00b7 SL flip",
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-11-20 11:45",
+      "o": 25553.0,
+      "h": 25611.5,
+      "l": 25537.0,
+      "c": 25601.0,
+      "hma50": 25434.31,
+      "hma130": 25461.77,
+      "sma50": 25442.21
+    },
+    "niftyEntry": {
+      "ist": "2026-11-20 11:45",
+      "o": 25572.9,
+      "h": 25625.3,
+      "l": 25552.8,
+      "c": 25617.9,
+      "hma50": 25565.91,
+      "hma130": 25398.2,
+      "sma50": 25353.18
+    },
+    "niftyExit": {
+      "ist": "2026-11-20 15:00",
+      "o": 25765.1,
+      "h": 25808.8,
+      "l": 25763.35,
+      "c": 25784.75,
+      "hma50": 25769.18,
+      "hma130": 25578.9,
+      "sma50": 25487.47
+    },
+    "sell_h50_lt_h130": true,
+    "sell_h50_lt_sma50": true,
+    "sell_c_lt_h50": true,
+    "opp_h50_gt_h130": null,
+    "opp_h50_gt_sma50": null,
+    "gift_trend": "up",
+    "gift_trend_align": true,
+    "gift_sma_between": true,
+    "nifty_trend": "up",
+    "nifty_align": true
+  },
+  {
+    "no": 16,
+    "expiry": "2026-12-01",
+    "entryTs": "2026-11-25 12:30",
+    "exitTs": "2026-11-26 10:15",
+    "sellSymbol": "NSE:NIFTY26D0126000PE",
+    "buySymbol": "NSE:NIFTY26D0125700PE",
+    "oppSymbol": "NSE:NIFTY26D0125950CE",
+    "sellEntry": {
+      "c": 354.2,
+      "hma50": 339.96,
+      "hma130": 416.32,
+      "sma50": 461.06
+    },
+    "buyEntry": {
+      "c": 195.0,
+      "hma50": 189.84,
+      "hma130": 244.86,
+      "sma50": 280.19
+    },
+    "oppEntry": {
+      "ist": "2026-11-25 12:30",
+      "o": 230.0,
+      "h": 231.65,
+      "l": 171.15,
+      "c": 174.45,
+      "hma50": 197.84,
+      "hma130": 169.17,
+      "sma50": 152.42
+    },
+    "sellExit": {
+      "c": 247.9,
+      "hma50": 279.11,
+      "hma130": 350.85,
+      "sma50": 432.19
+    },
+    "buyExit": {
+      "c": 114.0,
+      "hma50": 131.4,
+      "hma130": 190.93,
+      "sma50": 254.39
+    },
+    "oppExit": {
+      "ist": "2026-11-26 10:15",
+      "o": 137.35,
+      "h": 188.3,
+      "l": 136.7,
+      "c": 186.8,
+      "hma50": 173.66,
+      "hma130": 174.58,
+      "sma50": 147.42
+    },
+    "credit": 159.2,
+    "debit": 133.9,
+    "pnl": 25.3,
+    "exitReason": "reversal",
+    "setupName": "Long \u00b7 first touch",
+    "side": "long",
+    "giftEntry": {
+      "ist": "2026-11-25 12:30",
+      "o": 26027.5,
+      "h": 26029.5,
+      "l": 25891.5,
+      "c": 25896.0,
+      "hma50": 25990.31,
+      "hma130": 25931.28,
+      "sma50": 25833.48
+    },
+    "niftyEntry": {
+      "ist": "2026-11-25 12:30",
+      "o": 25884.55,
+      "h": 25884.6,
+      "l": 25764.7,
+      "c": 25772.2,
+      "hma50": 25797.76,
+      "hma130": 25734.77,
+      "sma50": 25658.68
+    },
+    "niftyExit": {
+      "ist": "2026-11-26 10:15",
+      "o": 25807.7,
+      "h": 25907.85,
+      "l": 25807.4,
+      "c": 25906.35,
+      "hma50": 25844.83,
+      "hma130": 25787.49,
+      "sma50": 25674.55
+    },
+    "sell_h50_lt_h130": true,
+    "sell_h50_lt_sma50": true,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": true,
+    "opp_h50_gt_sma50": true,
+    "gift_trend": "up",
+    "gift_trend_align": true,
+    "gift_sma_between": false,
+    "nifty_trend": "up",
+    "nifty_align": true
+  },
+  {
+    "no": 17,
+    "expiry": "2026-12-01",
+    "entryTs": "2026-11-26 10:15",
+    "exitTs": "2026-11-30 14:15",
+    "sellSymbol": "NSE:NIFTY26D0126000CE",
+    "buySymbol": "NSE:NIFTY26D0126300CE",
+    "oppSymbol": "NSE:NIFTY26D0126050PE",
+    "sellEntry": {
+      "c": 164.95,
+      "hma50": 155.24,
+      "hma130": 155.55,
+      "sma50": 131.0
+    },
+    "buyEntry": {
+      "c": 68.2,
+      "hma50": 67.47,
+      "hma130": 71.82,
+      "sma50": 59.97
+    },
+    "oppEntry": {
+      "ist": "2026-11-26 10:15",
+      "o": 351.4,
+      "h": 351.4,
+      "l": 276.0,
+      "c": 277.15,
+      "hma50": 311.73,
+      "hma130": 371.44,
+      "sma50": 466.01
+    },
+    "sellExit": {
+      "c": 85.65,
+      "hma50": 69.56,
+      "hma130": 39.5,
+      "sma50": 66.38
+    },
+    "buyExit": {
+      "c": 11.9,
+      "hma50": 8.86,
+      "hma130": 0.64,
+      "sma50": 16.43
+    },
+    "oppExit": {
+      "ist": "2026-11-30 14:15",
+      "o": 144.5,
+      "h": 166.0,
+      "l": 127.4,
+      "c": 152.85,
+      "hma50": 149.06,
+      "hma130": 271.7,
+      "sma50": 310.26
+    },
+    "credit": 96.75,
+    "debit": 73.75,
+    "pnl": 23.0,
+    "exitReason": "reversal",
+    "setupName": "Short \u00b7 first touch",
+    "side": "short",
+    "giftEntry": {
+      "ist": "2026-11-26 10:15",
+      "o": 25890.0,
+      "h": 26005.0,
+      "l": 25889.0,
+      "c": 26002.5,
+      "hma50": 25993.66,
+      "hma130": 26058.98,
+      "sma50": 26001.11
+    },
+    "niftyEntry": {
+      "ist": "2026-11-26 10:15",
+      "o": 25807.7,
+      "h": 25907.85,
+      "l": 25807.4,
+      "c": 25906.35,
+      "hma50": 25844.83,
+      "hma130": 25787.49,
+      "sma50": 25674.55
+    },
+    "niftyExit": {
+      "ist": "2026-11-30 14:15",
+      "o": 25944.6,
+      "h": 25962.9,
+      "l": 25919.25,
+      "c": 25927.9,
+      "hma50": 25928.08,
+      "hma130": 25816.78,
+      "sma50": 25796.11
+    },
+    "sell_h50_lt_h130": true,
+    "sell_h50_lt_sma50": false,
+    "sell_c_lt_h50": false,
+    "opp_h50_gt_h130": false,
+    "opp_h50_gt_sma50": false,
+    "gift_trend": "up",
+    "gift_trend_align": false,
+    "gift_sma_between": true,
+    "nifty_trend": "up",
+    "nifty_align": false
+  }
+]

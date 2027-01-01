@@ -94,6 +94,43 @@ function describeShortSide(config) {
 
 export function describeInWords(config, setupCatalogue = []) {
   if (!config) return '';
+  if (config.type === 'price-action-hma') {
+    const tf = timeframeLabel(config.timeframe);
+    const f = lineName(config.trend.fastType, config.trend.fastPeriod);
+    const sl = lineName(config.trend.slowType, config.trend.slowPeriod);
+    const ma = lineName(config.overlay?.type || 'sma', config.overlay?.period || 50);
+    const fams = [];
+    const ps = config.paSetups || [];
+    if (ps.includes('trend-pullback')) fams.push(`Simplified ${f} Value Pullbacks (+0.15×ATR zone)`);
+    if (ps.includes('bos-breakout')) fams.push(`Tight 6-Bar Box (<=1.5×ATR) ${config.fractalBars || 3}-bar Swing / PDH-PDL BOS Breakouts`);
+    if (ps.includes('liquidity-sweep')) fams.push('Wyckoff Liquidity Sweeps & Reclaims (<=0.5×ATR poke)');
+    if (ps.includes('dual-opt-sma50')) fams.push('Dual-ATM Option SMA 50 Resistance/Support Mirror');
+    if (ps.includes('opt-long-sl-break')) fams.push('Sold-Option Long Stretch-Low SL Breakdown (GIFT HMA 50 + Opposite ATM SMA 50 Mirror)');
+    if (ps.includes('chop-condor')) fams.push('Dual-Theta-Chop Hedged Iron Condors');
+    const guards = [
+      config.pillars?.chopFilter !== false ? 'dead-chop squeeze filter' : '',
+      config.pillars?.roomToRunGuard ? '>=0.50R weekly room-to-run guard' : '',
+      config.pillars?.climaxCap !== false ? 'ATR anti-waterfall stretch cap' : '',
+    ].filter(Boolean);
+    const modeWords = {
+      index: 'executed directly on Index / Futures points.',
+      'credit-spread': `executed as pure 2-leg Zerodha-compliant ${config.spread?.width || 300}-pt hedged Credit Spreads (50-OTM short leg <= 1.03×Option SMA 50 with E1 3-line Option Bull-Stack Veto & Master HLM-D Prev-Week Option Fib lifecycle: <=PrevWk High ceiling, 16-bar unbroken PrevWk Low support cut, F5 2-bar >PrevWk Mid + rising Option HMA 50 reversal exit, and 2-step post-spike rubber-band snapback take-profit; ~${config.spread?.credit ?? 85} pts base credit, zero Condor exposure margin).`,
+      'condor-adjusted': `executed as ${config.spread?.width || 300}-pt hedged Credit Spreads that dynamically add an opposing 300w wing (converting into a zero-extra-margin Iron Condor) on +0.85R favorable moves.`,
+      'ironfly-defend': `executed as ${config.spread?.width || 300}-pt hedged Credit Spreads that defend challenged (-0.55R) positions by converting into a centered Iron Fly to double theta credit.`,
+      'adaptive-hedged': 'routed adaptively by DTE & velocity: 200-pt Debit Spreads on DTE>=4 momentum setups and 300-pt Hedged Credit Spreads on value/sweep & DTE 1-3 setups.',
+    }[config.instrumentMode] || '';
+    const flipWords = config.exits?.afterStop === 'flip'
+      ? `On a mid-session (${config.session.start}–${config.session.entryCutoff || '14:45'} IST, DTE ≥ 1) structural stop where ${f} and ${ma} confirm a genuine trend reversal, Guarded Close & Flip closes the tested leg and flips once into the new trend with a 0.70× anti-whipsaw leash.`
+      : '';
+    return [
+      `On the ${tf} ${config.instrument.symbol || ''} continuous chart (${f}, ${sl} & ${ma} compass), scan closed bars between ${config.session.start} and ${config.session.entryCutoff || '14:45'} IST for: ${fams.join(', ')}.`,
+      `Risk is anchored to the local Price-Action swing (${config.risk?.minStop ?? 115}–${config.risk?.maxStop ?? 240} pts)${config.instrumentMode !== 'index' ? `, entering within the active DTE ≤ ${config.maxDte ?? 5}d weekly time-decay window` : ''}, with target ${config.exits?.targetR ?? 2.2}× risk.`,
+      guards.length ? `Active price-action guards: ${guards.join(', ')}.` : '',
+      flipWords,
+      config.execution === 'nifty50' ? 'Signals map onto NIFTY 50 Spot strikes;' : '',
+      modeWords,
+    ].filter(Boolean).join(' ');
+  }
   if (config.type === 'hma-cross-pullback') {
     const tf = timeframeLabel(config.timeframe);
     const f = lineName(config.trend.fastType, config.trend.fastPeriod);

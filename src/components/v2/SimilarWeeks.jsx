@@ -11,10 +11,10 @@ const fmtPart = (v) => (v == null ? '—' : v);
 const fmtDays = (days) => days.map(wd).join(' · ');
 const fmtRange = (start, end, year = true) => `${fmt(start, { weekday: 'short', day: '2-digit', month: 'short' })} – ${fmt(end - DAY + 1, { weekday: 'short', day: '2-digit', month: 'short', ...(year ? { year: 'numeric' } : {}) })}`;
 
-/** Small chart: a matched run of trading days (% from its first price) with the chosen days over it, trading day by trading day. */
-function MiniPath({ past, current, labels, label }) {
+/** Small chart: a matched run of trading days (% from baseline) with the chosen days over it, trading day by trading day. */
+function MiniPath({ past, current, labels, label, height = 132 }) {
   const n = labels.length || 1;
-  const W = 320, H = 132, P = 6, AXIS = 14;
+  const W = 320, H = height, P = 6, AXIS = 14;
   const all = [...past, ...current].map((p) => p[1]);
   const lo = Math.min(0, ...all), hi = Math.max(0, ...all);
   const pad = (hi - lo) * 0.1 || 0.1;
@@ -29,7 +29,7 @@ function MiniPath({ past, current, labels, label }) {
   }, []).map((seg) => seg.join(' '));
   return (
     <svg className="gb-sim-svg" viewBox={`0 0 ${W} ${H}`} role="img"
-      aria-label={`${label}: that stretch in grey, the chosen days in blue, as % moves from each one's first price`}>
+      aria-label={`${label}: that stretch in grey, the chosen days in blue, as % moves from baseline`}>
       {days.map((d, i) => (
         <g key={i}>
           <line x1={x(i * 24)} x2={x(i * 24)} y1={0} y2={H - AXIS} stroke="var(--gb-separator)" strokeWidth="1" />
@@ -150,11 +150,67 @@ export default function SimilarWeeks() {
               </div>
             </>
           )}
-          {o && (
+          {o && o.status !== 'ok' && (
             <div className="gb-card gb-opt-msg">
               <b>Options similarity</b> · {o.status === 'collecting'
                 ? `collecting option history: ${o.weeksSaved} of ${o.weeksNeeded} weeks saved. Matching starts once ${o.weeksNeeded} weeks are saved.`
-                : `${o.weeksSaved} weeks saved — option matching will be switched on next.`}
+                : o.status === 'too-early'
+                  ? 'not enough complete NSE option candles in this window yet — pick a range with at least one completed NSE trading session.'
+                  : o.error || 'waiting for saved NIFTY weekly option history.'}
+            </div>
+          )}
+          {o?.status === 'ok' && (
+            <div className="gb-sim-opt-section">
+              <div className="gb-sim-opt-banner">
+                <div>
+                  <span className="gb-h2">Strike-Agnostic Dual-Option + GIFT Radar</span>
+                  <span className="gb-muted gb-sim-opt-meta">
+                    Active Exp {o.currentMeta.expiry} · {o.currentMeta.ceLabel} (SMA50 ₹{o.currentMeta.ceAnchorSma50}) &amp; {o.currentMeta.peLabel} (SMA50 ₹{o.currentMeta.peAnchorSma50}) · {o.tradingDays} NSE day{o.tradingDays === 1 ? '' : 's'} vs {o.cyclesCompared} weekly cycles
+                  </span>
+                </div>
+              </div>
+              <p className="gb-muted gb-sim-help">
+                Compares <b>50-OTM CE</b> (35%) + <b>50-OTM PE</b> (35%) option chart structure (HMA 50, HMA 130, SMA 50 &amp; ribbon gaps normalized as % vs initial Option SMA 50) + <b>GIFT NIFTY</b> (30%), aligned by cycle day across any strike or index level. Dashed 0% line = initial Option SMA 50 (below 0% = seller decay zone).
+              </p>
+              <div className="gb-sim-grid">
+                {o.matches.map((m, i) => {
+                  const dayLabels = o.days.map((d, k) => `${wd(d)}/${wd(m.days[k])}`);
+                  return (
+                    <article key={m.expiry} className="gb-card gb-sim-card" aria-label={`Option Match ${i + 1}: Expiry ${m.expiry}, score ${m.score}`}>
+                      <div className="gb-sim-head">
+                        <div>
+                          <div className="gb-sim-week">Exp {m.expiry} · {fmtRange(m.weekStart, m.weekEnd)}</div>
+                          <div className="gb-muted">Matched 50-OTM: <b>{m.ceStrike} CE</b> (SMA50 ₹{m.ceAnchorSma50}) · <b>{m.peStrike} PE</b> (SMA50 ₹{m.peAnchorSma50})</div>
+                          <div className="gb-muted">
+                            CE Structure {fmtPart(m.ceScore)} · PE Structure {fmtPart(m.peScore)}{m.giftScore != null ? ` · GIFT ${m.giftScore}` : ''}
+                          </div>
+                        </div>
+                        <div className="gb-sim-score"><b>{m.score}</b><span className="gb-muted">/100</span></div>
+                      </div>
+                      <div className="gb-sim-opt-pair">
+                        <div>
+                          <div className="gb-sim-opt-sub">50-OTM Call ({o.currentMeta.ceStrike} CE vs {m.ceStrike} CE · % vs SMA 50)</div>
+                          <MiniPath past={m.cePath} current={o.currentCe} labels={dayLabels} label={`${m.expiry} 50-OTM CE`} height={98} />
+                        </div>
+                        <div>
+                          <div className="gb-sim-opt-sub">50-OTM Put ({o.currentMeta.peStrike} PE vs {m.peStrike} PE · % vs SMA 50)</div>
+                          <MiniPath past={m.pePath} current={o.currentPe} labels={dayLabels} label={`${m.expiry} 50-OTM PE`} height={98} />
+                        </div>
+                      </div>
+                      {m.outcome && (
+                        <div className="gb-sim-outcome">
+                          <span className="gb-sim-outcome-badge">{m.outcome.favored}</span>
+                          <span className="gb-muted">{m.outcome.summary}</span>
+                        </div>
+                      )}
+                      <div className="gb-sim-legend">
+                        <span><i style={{ background: '#0A84FF' }} />Your option (% vs SMA50)</span>
+                        <span><i style={{ background: '#A1A1A6' }} />Matched cycle</span>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

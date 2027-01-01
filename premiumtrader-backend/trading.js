@@ -34,6 +34,9 @@ import { notifyChannels, nseOpen } from './alerts.js';
 import { validateExits, checkExits, positionNow, exitTokens, ruleText } from './exits.js';
 import { escapeHtml } from './telegram.js';
 import { checkActionSignature } from './push.js';
+import * as P1 from './phase1.js';
+import { passesSoldOptionDecayGate, evaluateSoldOptionHlmLifecycle } from './strategy/rules/priceActionHma.js';
+import { computeHMASeries } from './strategy/indicators.js';
 
 export const NIFTY_TOKEN = 256265;
 export const SPREAD_WIDTH = 300;
@@ -50,7 +53,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   bufferPct: 0.5,       // limit price = LTP ± this %
   maxChasePct: 1,       // never move the limit more than this % from the first price
 });
-const DEFAULT_PREFS = { mode: 'alerts', lots: 1 };
+// package: 'spread' = one 300W credit spread per signal (lots = spread lots);
+//          'phase1' = the backtested Strategy #4 + Idea B package (phase1.js; lots = units of 3 + 1).
+export const PACKAGES = ['spread', 'phase1'];
+const DEFAULT_PREFS = { mode: 'alerts', lots: 1, package: 'spread' };
 const CONFIRM_TTL_MS = 15 * 60000;
 const FILL_WAIT_MS = 10000;
 const REPRICES = 3;
@@ -111,6 +117,10 @@ export function saveStrategyPrefs(db, id, patch, now = Date.now()) {
     // Only trades the strategy enters from now on are traded (not one already running).
     if (patch.mode !== cur.mode) next.since = now;
   }
+  if ('package' in patch) {
+    if (!PACKAGES.includes(patch.package)) { const e = new Error('Package must be spread or phase1'); e.status = 400; throw e; }
+    next.package = patch.package;
+  }
   if ('lots' in patch) {
     const lots = Number(patch.lots);
     if (!Number.isInteger(lots) || lots < 1 || lots > 100) { const e = new Error('Lots must be a whole number from 1 to 100'); e.status = 400; throw e; }
@@ -158,7 +168,10 @@ export function realisedToday(db, now = Date.now()) {
   return db.prepare("SELECT COALESCE(SUM(pnl), 0) AS p FROM trade_positions WHERE closed_at >= ? AND status = 'closed'").get(from).p;
 }
 
-const openLots = (db) => db.prepare(`SELECT COALESCE(SUM(lots), 0) AS n FROM trade_positions WHERE status IN (${OPEN_STATES.map(() => '?').join(',')})`).get(...OPEN_STATES).n;
+export const isPackage = (pos) => pos?.plan?.package === 'phase1';
+/** Lots open now. A package counts its open legs (spread lots once, not per leg; Opp; pyramid). */
+const openLots = (db) => db.prepare(`SELECT * FROM trade_positions WHERE status IN (${OPEN_STATES.map(() => '?').join(',')})`).all(...OPEN_STATES).map(rowToPosition)
+  .reduce((n, p) => n + (isPackage(p) && p.legs.some((l) => l.lots) ? p.legs.filter((l) => l.group !== 'hedge' && l.entry && !l.exit).reduce((k, l) => k + l.lots, 0) : p.lots), 0);
 
 // ---------- the spread ----------
 
@@ -169,14 +182,17 @@ const openLots = (db) => db.prepare(`SELECT COALESCE(SUM(lots), 0) AS n FROM tra
  *   credit: sell ATM, buy further out (short side: CE above; long side: PE below)
  *   debit:  buy ATM, sell further out (long side: CE above; short side: PE below)
  */
-export function planSpread({ side, kind = 'credit', niftyLtp, width = SPREAD_WIDTH, lots = 1, instruments, now = Date.now() }) {
+export function planSpread({ side, kind = 'credit', niftyLtp, width = SPREAD_WIDTH, shortOffset = 0, lots = 1, instruments, now = Date.now() }) {
   if (!Number.isFinite(niftyLtp)) throw new Error('No NIFTY 50 price yet');
   const atm = Math.round(niftyLtp / 50) * 50;
   const credit = kind !== 'debit';
   const optionType = (side === 'short') === credit ? 'CE' : 'PE';
-  const out = optionType === 'CE' ? atm + width : atm - width;
-  const shortStrike = credit ? atm : out;
-  const longStrike = credit ? out : atm;
+  const baseShort = credit
+    ? (optionType === 'CE' ? atm + shortOffset : atm - shortOffset)
+    : atm;
+  const out = optionType === 'CE' ? baseShort + width : baseShort - width;
+  const shortStrike = credit ? baseShort : out;
+  const longStrike = credit ? out : baseShort;
   const today = todayIST(now);
   const opts = (instruments || []).filter((i) => i.exchange === 'NFO' && i.name === 'NIFTY' && i.instrument_type === optionType);
   const expiries = [...new Set(opts.map((i) => isoDay(i.expiry)))].filter((e) => e > today).sort();
@@ -313,7 +329,7 @@ export function kiteBroker({ kc, ltp, settings, tag, wait = sleep, waitMs = FILL
  *   telegram, push   delivery
  *   brokerFor(settings, session) (tests)
  */
-export function createTrader(db, { kiteFor = null, loadInstruments = null, quote = () => ({}), telegram = null, push = null, brokerFor = null, log = console, now: clock = () => Date.now() } = {}) {
+export function createTrader(db, { kiteFor = null, loadInstruments = null, quote = () => ({}), telegram = null, push = null, brokerFor = null, fetchBars = null, manageEveryMs = 60000, log = console, now: clock = () => Date.now() } = {}) {
   const queues = new Map(); // strategy id → promise chain (one action at a time per strategy)
   const serial = (id, fn) => {
     const prev = queues.get(id) || Promise.resolve();
@@ -371,25 +387,82 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
     const now = clock();
     let pos = getPosition(db, posId);
     if (!pos || !['awaiting', 'planned'].includes(pos.status)) return pos;
+    if (isPackage(pos)) return openPackage(pos);
     const settings = tradingSettings(db);
     const s = { name: sourceName(pos) };
-    const width = pos.triggerId ? SPREAD_WIDTH : getStrategy(db, pos.strategyId)?.config?.spread?.width || SPREAD_WIDTH;
+    const strat = pos.triggerId ? null : getStrategy(db, pos.strategyId);
+    const isPaHma = strat?.config?.type === 'price-action-hma';
+    const width = pos.triggerId ? SPREAD_WIDTH : strat?.config?.spread?.width || SPREAD_WIDTH;
+    const shortOffset = isPaHma ? 50 : 0;
     const why = blockedReason(pos.lots, settings, now);
     if (why) {
       pos = patchPosition(db, posId, { status: 'skipped', error: why }, now);
       await notify(`<b>${escapeHtml(s.name)}</b> · ${SIDE[pos.side]} spread not placed\n${escapeHtml(why)}`, `${SIDE[pos.side]} spread not placed: ${why}`, { title: 'Spread not placed' });
       return pos;
     }
+    if (isPaHma && P1.isOpeningBar(pos.signalTs)) {
+      const msg = 'Entry on the 09:15 opening bar (skipped per Option B rule)';
+      pos = patchPosition(db, posId, { status: 'skipped', error: msg }, now);
+      await notify(`<b>${escapeHtml(s.name)}</b> · ${SIDE[pos.side]} spread not placed\n${escapeHtml(msg)}`, `${SIDE[pos.side]} spread not placed: ${msg}`, { title: 'Spread not placed' });
+      return pos;
+    }
     let plan;
     try {
-      plan = planSpread({ side: pos.side, kind: pos.kind, niftyLtp: await niftyLtp(), width, lots: pos.lots, instruments: await loadInstruments(), now });
+      plan = planSpread({ side: pos.side, kind: pos.kind, niftyLtp: await niftyLtp(), width, shortOffset, lots: pos.lots, instruments: await loadInstruments(), now });
     } catch (e) {
       pos = patchPosition(db, posId, { status: 'failed', error: e.message }, now);
       await notify(`<b>${escapeHtml(s.name)}</b> · spread not placed\n${escapeHtml(e.message)}`, `Spread not placed: ${e.message}`, { title: 'Spread not placed' });
       return pos;
     }
+    let paMeta = null;
+    if (isPaHma) {
+      const dte = P1.daysBetween(todayIST(now), plan.expiry);
+      const maxDte = strat.config.maxDte ?? 5;
+      if (dte > maxDte) {
+        const msg = `DTE ${dte}d > maxDte ${maxDte}d weekly theta window`;
+        pos = patchPosition(db, posId, { status: 'skipped', optionType: plan.optionType, shortStrike: plan.shortStrike, longStrike: plan.longStrike, expiry: plan.expiry, error: msg }, now);
+        await notify(`<b>${escapeHtml(s.name)}</b> · ${SIDE[pos.side]} spread skipped\n${escapeHtml(msg)}`, `Spread skipped: ${msg}`, { title: 'Spread skipped' });
+        return pos;
+      }
+      if (fetchBars || kiteFor) {
+        try {
+          const rawOpt = await barsFor(plan.legs[1].token, now, 16);
+          const upTo = P1.lastClosedBar(now, 0);
+          const optBars = P1.optionBars(rawOpt).filter((b) => b.ts <= upTo);
+          if (optBars.length >= 50) {
+            const gate = passesSoldOptionDecayGate(optBars, optBars.length - 1, { expiryDate: plan.expiry });
+            if (!gate.ok) {
+              const msg = `E1 / HLM-D Sold-Option Gate vetoed ${plan.legs[1].symbol} (${gate.reason}: close ${num(gate.close)}, SMA50 ${num(gate.sma50)})`;
+              pos = patchPosition(db, posId, { status: 'skipped', optionType: plan.optionType, shortStrike: plan.shortStrike, longStrike: plan.longStrike, expiry: plan.expiry, error: msg }, now);
+              await notify(`<b>${escapeHtml(s.name)}</b> · ${SIDE[pos.side]} spread vetoed\n${escapeHtml(msg)}`, `Spread vetoed: ${msg}`, { title: 'Spread vetoed' });
+              return pos;
+            }
+            paMeta = {
+              paHma: true,
+              dte,
+              flipped: !!pos.plan?.flipped,
+              prevWeekFib: gate.prevWeekFib || null,
+              lastBarTs: optBars.at(-1)?.ts ?? 0,
+            };
+          }
+        } catch (e) {
+          log.warn?.(`[TRADE] PA option gate fetch (${plan.legs[1].symbol}): ${e.message}`);
+        }
+      }
+      try {
+        const qt = await ltpOf(plan.legs);
+        const estCred = (qt[plan.legs[1].token] ?? 0) - (qt[plan.legs[0].token] ?? 0);
+        if (Number.isFinite(estCred) && estCred > 0 && estCred < 24) {
+          const msg = `Spread credit ₹${num(r2(estCred))} < ₹24 minimum floor`;
+          pos = patchPosition(db, posId, { status: 'skipped', optionType: plan.optionType, shortStrike: plan.shortStrike, longStrike: plan.longStrike, expiry: plan.expiry, error: msg }, now);
+          await notify(`<b>${escapeHtml(s.name)}</b> · ${SIDE[pos.side]} spread skipped\n${escapeHtml(msg)}`, `Spread skipped: ${msg}`, { title: 'Spread skipped' });
+          return pos;
+        }
+      } catch { /* broker fill will enforce real prices */ }
+      if (!paMeta) paMeta = { paHma: true, dte, flipped: !!pos.plan?.flipped, prevWeekFib: null, lastBarTs: 0 };
+    }
     const mode = settings.live ? 'live' : 'paper';
-    pos = patchPosition(db, posId, { status: 'opening', mode, optionType: plan.optionType, shortStrike: plan.shortStrike, longStrike: plan.longStrike, expiry: plan.expiry, qty: plan.qty, legs: plan.legs, plan: { niftyLtp: plan.niftyLtp } }, now);
+    pos = patchPosition(db, posId, { status: 'opening', mode, optionType: plan.optionType, shortStrike: plan.shortStrike, longStrike: plan.longStrike, expiry: plan.expiry, qty: plan.qty, legs: plan.legs, plan: { niftyLtp: plan.niftyLtp, ...(paMeta || {}) } }, now);
     const b = broker(settings);
     const legs = plan.legs.map((l) => ({ ...l }));
     // 1. Buy leg first.
@@ -411,7 +484,9 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
       await notify(`⚠️ <b>${escapeHtml(s.name)}</b> · sell leg NOT placed\nBought ${escapeHtml(legs[0].symbol)} × ${legs[0].entry.qty} @ ${num(legs[0].entry.price)}; selling ${escapeHtml(legs[1].symbol)} failed ${LEG_ATTEMPTS} times: ${escapeHtml(lastErr?.message || '')}\nThe bought leg is open. Check Kite.`, `Sell leg not placed: ${lastErr?.message}. The bought leg ${legs[0].symbol} is open.`, { title: 'Sell leg failed' });
       return pos;
     }
-    pos = patchPosition(db, posId, { status: 'open', legs, openedAt: clock(), error: null }, clock());
+    const entryCredit = r2((legs[1].entry.price ?? 0) - (legs[0].entry.price ?? 0));
+    const nextPlan = pos.plan?.paHma ? { ...pos.plan, entryCredit, openedBarTs: P1.lastClosedBar(clock(), 0) } : pos.plan;
+    pos = patchPosition(db, posId, { status: 'open', legs, openedAt: clock(), error: null, plan: nextPlan }, clock());
     const margin = await marginFor(legs);
     if (margin) pos = patchPosition(db, posId, { margin }, clock());
     refreshWatch();
@@ -445,18 +520,22 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
 
   // ----- exit rules, checked on every tick -----
   let watch = [];            // open positions with exit rules: [{ pos, tokens:Set }]
+  let pkgWatch = [];         // open Phase-1 packages with an Opp or pyramid leg
   const exiting = new Set(); // position ids being closed by a rule
   const retryAt = new Map(); // position id → don't try an exit rule again before
   function refreshWatch() {
     watch = db.prepare("SELECT * FROM trade_positions WHERE status = 'open' AND exits IS NOT NULL").all().map(rowToPosition)
       .filter((p) => p.exits?.length)
       .map((pos) => ({ pos, tokens: new Set([...pos.legs.map((l) => l.token), ...exitTokens(pos.exits)]) }));
+    pkgWatch = openPackages().filter((p) => p.plan?.p1 && (openLeg(p, 'opp') || openLeg(p, 'pyramid')));
   }
   const lastPrice = (t) => { const q = quote(t); return Number.isFinite(q?.ltp) ? q.ltp : null; };
 
   /** A live tick: close any open spread whose exit rule is now met (NSE hours only). */
   function onPrice(token, ltp, t = clock()) {
-    if (!watch.length || !nseOpen(t)) return;
+    if (!nseOpen(t)) return;
+    if (pkgWatch.length) onPackagePrice(token, ltp);
+    if (!watch.length) return;
     for (const { pos, tokens } of watch) {
       if (!tokens.has(Number(token)) || exiting.has(pos.id) || (retryAt.get(pos.id) || 0) > t) continue;
       const prices = Object.fromEntries([...tokens].map((k) => [k, lastPrice(k)]));
@@ -494,8 +573,8 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
     pos = patchPosition(db, posId, { status: 'closing', exitReason: reason }, now);
     const b = broker(settings);
     const legs = pos.legs.map((l) => ({ ...l }));
-    // Sold leg first (buy it back), then the bought leg.
-    const order = [legs.findIndex((l) => l.role === 'sell'), legs.findIndex((l) => l.role === 'buy')];
+    // Sold legs first (buy them back), then the bought legs.
+    const order = [...legs.keys()].sort((a, b) => (legs[a].role === 'sell' ? 0 : 1) - (legs[b].role === 'sell' ? 0 : 1));
     for (const i of order) {
       const l = legs[i];
       if (!l?.entry || l.exit) continue;
@@ -511,7 +590,7 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
     }
     const pnl = spreadPnl(legs.filter((l) => l.entry));
     const pct = pos.margin > 0 && Number.isFinite(pnl) ? ` · ${r2((pnl / pos.margin) * 100)}% on margin` : '';
-    pos = patchPosition(db, posId, { status: 'closed', legs, pnl, closedAt: clock(), error: null, exitRequestedAt: null }, clock());
+    pos = patchPosition(db, posId, { status: 'closed', legs, pnl, closedAt: clock(), error: null, exitRequestedAt: null}, clock());
     refreshWatch();
     await notify(
       `${pnl >= 0 ? '🟢' : '🔴'} ${pos.mode === 'paper' ? '<b>Paper</b> · ' : ''}<b>${escapeHtml(s.name)}</b> · spread closed (${escapeHtml(reason)})\n${escapeHtml(spreadText(pos))} · <b>${rupees(pnl)}</b>${pct}`,
@@ -521,20 +600,334 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
     return pos;
   }
 
+  // ----- Phase-1 package (phase1.js): spread + Opp buy + Idea B pyramid -----
+
+  const legsText = (legs) => legs.filter((l) => l.entry).map((l) => `${l.role === 'buy' ? 'Bought' : 'Sold'} ${escapeHtml(l.symbol)} × ${l.entry.qty} @ ${num(l.entry.price)}${l.exit ? ` → ${num(l.exit.price)}` : ''}`).join('\n');
+  const openLeg = (pos, group) => pos.legs.find((l) => l.group === group && l.entry && !l.exit);
+  const pkgMode = (pos) => (pos.mode === 'paper' ? '📝 <b>Paper</b> · ' : '');
+
+  /** 15m candles of an option (Kite historical), last ~12–16 days. */
+  async function barsFor(token, now, lookbackDays = 12) {
+    if (fetchBars) return fetchBars(token, now);
+    const session = loadKiteSession(db, now);
+    if (!session) throw new Error('Kite is not logged in');
+    return kiteFor(session.access_token).getHistoricalData(token, '15minute', new Date(now - lookbackDays * 86400000), new Date(now), false, false);
+  }
+
+  async function openPackage(pos) {
+    const now = clock();
+    const settings = tradingSettings(db);
+    const s = { name: sourceName(pos) };
+    const units = pos.plan?.units || pos.lots;
+    const skip = async (why, fields = {}) => {
+      pos = patchPosition(db, pos.id, { status: 'skipped', error: why, ...fields }, clock());
+      await notify(`<b>${escapeHtml(s.name)}</b> · ${SIDE[pos.side]} package not placed\n${escapeHtml(why)}`, `${SIDE[pos.side]} package not placed: ${why}`, { title: 'Package not placed' });
+      return pos;
+    };
+    if (P1.isOpeningBar(pos.signalTs)) return skip('Entry on the 09:15 bar (skipped, as in the backtest)');
+    let plan;
+    try {
+      plan = P1.planPackage({ side: pos.side, niftyLtp: await niftyLtp(), instruments: await loadInstruments(), now });
+    } catch (e) {
+      pos = patchPosition(db, pos.id, { status: 'failed', error: e.message }, now);
+      await notify(`<b>${escapeHtml(s.name)}</b> · package not placed\n${escapeHtml(e.message)}`, `Package not placed: ${e.message}`, { title: 'Package not placed' });
+      return pos;
+    }
+    const lots = P1.packageLots(plan, units);
+    const why = blockedReason(lots, settings, now);
+    const base = { optionType: plan.optionType, shortStrike: plan.shortStrike, longStrike: plan.longStrike, expiry: plan.expiry };
+    if (why) return skip(why, base);
+    const prices = await ltpOf([plan.sell, plan.opp]);
+    const skew = P1.skewOf(prices[plan.opp.token], prices[plan.sell.token]);
+    if (!(skew < P1.PHASE1.skewMax)) return skip(`Skew ${num(r2(skew))} (Opp ${num(prices[plan.opp.token])} ÷ sell ${num(prices[plan.sell.token])}) ≥ ${P1.PHASE1.skewMax}`, base);
+
+    const mode = settings.live ? 'live' : 'paper';
+    const legs = P1.packageLegs(plan, units);
+    const info = { package: 'phase1', units, niftyLtp: plan.niftyLtp, dte: plan.dte, skew: r2(skew), oppStrike: plan.oppStrike, oppType: plan.oppType, withOpp: plan.withOpp };
+    pos = patchPosition(db, pos.id, { status: 'opening', mode, ...base, qty: legs[1].qty, lots, legs, plan: info }, now);
+    const b = broker(settings);
+    try {
+      legs[0].entry = await b.fill(legs[0], 'BUY');
+    } catch (e) {
+      pos = patchPosition(db, pos.id, { status: 'failed', legs, error: `Buy leg: ${e.message}` }, clock());
+      await notify(`<b>${escapeHtml(s.name)}</b> · package not placed\nBuy leg ${escapeHtml(legs[0].symbol)}: ${escapeHtml(e.message)}`, `Package not placed. Buy leg ${legs[0].symbol}: ${e.message}`, { title: 'Package not placed' });
+      return pos;
+    }
+    if (legs[0].entry.partial) legs[1].qty = legs[0].entry.qty;
+    let lastErr = null;
+    for (let a = 0; a < LEG_ATTEMPTS && !legs[1].entry; a += 1) {
+      try { legs[1].entry = await b.fill(legs[1], 'SELL'); } catch (e) { lastErr = e; }
+    }
+    if (!legs[1].entry) {
+      pos = patchPosition(db, pos.id, { status: 'partial', legs, error: `Sell leg: ${lastErr?.message}` }, clock());
+      await notify(`⚠️ <b>${escapeHtml(s.name)}</b> · sell leg NOT placed\n${legsText(legs)}\nSelling ${escapeHtml(legs[1].symbol)} failed: ${escapeHtml(lastErr?.message || '')}\nThe bought leg is open. Check Kite.`, `Sell leg not placed: ${lastErr?.message}`, { title: 'Sell leg failed' });
+      return pos;
+    }
+    let oppErr = null;
+    if (legs[2]) {
+      try { legs[2].entry = await b.fill(legs[2], 'BUY'); } catch (e) { oppErr = e.message; legs.pop(); }
+    }
+    const opp = legs.find((l) => l.group === 'opp' && l.entry);
+    const p1 = opp ? P1.newState({ oppEntry: opp.entry.price, entryTs: pos.signalTs, expiry: plan.expiry, units }) : null;
+    pos = patchPosition(db, pos.id, { status: 'open', legs, openedAt: clock(), error: oppErr ? `Opp leg: ${oppErr}` : null, plan: { ...info, withOpp: !!opp, p1 } }, clock());
+    const margin = await marginFor(legs);
+    if (margin) pos = patchPosition(db, pos.id, { margin }, clock());
+    refreshWatch();
+    await notify(
+      `${mode === 'paper' ? '📝 <b>Paper</b> · ' : '🟢 '}<b>${escapeHtml(s.name)}</b> · Phase-1 package placed\n${escapeHtml(P1.packageText({ ...plan, withOpp: !!opp }))} · ${plan.expiry} (${plan.dte}d) · skew ${num(r2(skew))}\n${legsText(legs)}${oppErr ? `\n⚠️ Opp leg not placed: ${escapeHtml(oppErr)}` : ''}\nNIFTY ${num(plan.niftyLtp)}`,
+      `${mode === 'paper' ? 'Paper: ' : ''}${P1.packageText({ ...plan, withOpp: !!opp })} ${plan.expiry} placed.`,
+      { title: `${s.name}: package placed` },
+    );
+    return pos;
+  }
+
+  /** Close the open legs of the given groups (sold first). Returns the position (closed when nothing is left). */
+  async function closeGroups(posId, groups, reason) {
+    let pos = getPosition(db, posId);
+    if (!pos || !['open', 'partial'].includes(pos.status)) return pos;
+    const s = { name: sourceName(pos) };
+    const b = broker({ ...tradingSettings(db), live: pos.mode === 'live' });
+    const legs = pos.legs.map((l) => ({ ...l }));
+    const todo = [...legs.keys()].filter((i) => groups.includes(legs[i].group) && legs[i].entry && !legs[i].exit)
+      .sort((a, c) => (legs[a].role === 'sell' ? 0 : 1) - (legs[c].role === 'sell' ? 0 : 1));
+    for (const i of todo) {
+      const l = legs[i];
+      let err = null;
+      for (let a = 0; a < LEG_ATTEMPTS && !l.exit; a += 1) {
+        try { l.exit = { ...(await b.fill({ ...l, qty: l.entry.qty }, l.role === 'sell' ? 'BUY' : 'SELL')), reason, at: clock() }; } catch (e) { err = e; }
+      }
+      if (!l.exit) {
+        pos = patchPosition(db, posId, { legs, error: `Close ${l.symbol}: ${err?.message}` }, clock());
+        await notify(`⚠️ <b>${escapeHtml(s.name)}</b> · closing failed\n${escapeHtml(l.symbol)}: ${escapeHtml(err?.message || '')}\nCheck Kite; press Close on the Live screen.`, `Closing ${l.symbol} failed: ${err?.message}`, { title: 'Close failed' });
+        return pos;
+      }
+    }
+    const left = legs.some((l) => l.entry && !l.exit);
+    if (!left) {
+      const pnl = spreadPnl(legs.filter((l) => l.entry));
+      pos = patchPosition(db, posId, { status: 'closed', legs, pnl, closedAt: clock(), error: null, exitRequestedAt: null, exitReason: pos.exitReason || reason }, clock());
+    } else {
+      pos = patchPosition(db, posId, { legs }, clock());
+    }
+    refreshWatch();
+    const done = legs.filter((l, i) => todo.includes(i));
+    if (done.length) {
+      const part = spreadPnl(done);
+      await notify(
+        `${part >= 0 ? '🟢' : '🔴'} ${pkgMode(pos)}<b>${escapeHtml(s.name)}</b> · ${escapeHtml(done.map((l) => l.label || l.symbol).join(', '))} closed (${escapeHtml(reason)}) · ${rupees(part)}\n${legsText(done)}${pos.status === 'closed' ? `\nPackage closed · <b>${rupees(pos.pnl)}</b>` : ''}`,
+        `${done.map((l) => l.label || l.symbol).join(', ')} closed (${reason}): ${rupees(part)}${pos.status === 'closed' ? `. Package ${rupees(pos.pnl)}` : ''}`,
+        { title: `${s.name}: ${pos.status === 'closed' ? 'package closed' : 'leg closed'}` },
+      );
+    }
+    return pos;
+  }
+
+  /** The GIFT trade ended: close the spread; the Opp leg stays as a runner only after a target exit in an up-trend. */
+  async function endCore(posId, reason, exitReason) {
+    let pos = getPosition(db, posId);
+    if (!pos || !['open', 'partial'].includes(pos.status)) return pos;
+    const p1 = pos.plan?.p1;
+    let keep = { keep: false, why: 'no Opp leg' };
+    const opp = openLeg(pos, 'opp');
+    if (p1 && opp) {
+      try {
+        const now = clock();
+        const bars = P1.optionBars(await barsFor(opp.token, now)).filter((x) => x.ts <= P1.lastClosedBar(now, 0));
+        const price = (await ltpOf([opp]))[opp.token];
+        keep = P1.runnerDecision(p1, { exitReason, price, lastBar: bars.at(-1) });
+      } catch (e) { keep = { keep: false, why: `no option data (${e.message})` }; }
+    }
+    if (!keep.keep) return closeGroups(posId, ['hedge', 'spread', 'opp', 'pyramid'], reason);
+    pos = patchPosition(db, posId, { plan: { ...pos.plan, p1: { ...p1, phase: 'runner', floor: keep.floor } }, exitReason: reason, exitRequestedAt: null }, clock());
+    pos = await closeGroups(posId, ['hedge', 'spread'], `${reason}; Opp kept as runner (${keep.why}, floor ${num(keep.floor)})`);
+    return pos;
+  }
+
+  async function addPyramid(posId, why) {
+    let pos = getPosition(db, posId);
+    const opp = openLeg(pos, 'opp');
+    if (!pos || pos.status !== 'open' || !opp || pos.plan?.p1?.pyramid || pos.plan?.p1?.pyramidDone) return pos;
+    const s = { name: sourceName(pos) };
+    const units = pos.plan.units || 1;
+    const p1 = { ...pos.plan.p1, pyramidDone: true };
+    const blocked = blockedReason(units, tradingSettings(db), clock());
+    if (blocked) {
+      patchPosition(db, posId, { plan: { ...pos.plan, p1 } }, clock());
+      await notify(`<b>${escapeHtml(s.name)}</b> · Idea B pyramid not added\n${escapeHtml(blocked)}`, `Pyramid not added: ${blocked}`, { title: 'Pyramid not added' });
+      return pos;
+    }
+    const leg = { ...opp, group: 'pyramid', lots: units, qty: opp.entry.qty / (opp.lots || 1) * units, label: `Pyramid ${opp.strike} ${opp.optionType}`, entry: null, exit: null };
+    try {
+      leg.entry = await broker({ ...tradingSettings(db), live: pos.mode === 'live' }).fill(leg, 'BUY');
+    } catch (e) {
+      patchPosition(db, posId, { plan: { ...pos.plan, p1 } }, clock());
+      await notify(`⚠️ <b>${escapeHtml(s.name)}</b> · Idea B pyramid not placed\n${escapeHtml(e.message)}`, `Pyramid not placed: ${e.message}`, { title: 'Pyramid failed' });
+      return pos;
+    }
+    p1.pyramid = { price: leg.entry.price, at: clock() };
+    pos = patchPosition(db, posId, { legs: [...pos.legs, leg], plan: { ...pos.plan, p1 } }, clock());
+    refreshWatch();
+    await notify(`${pkgMode(pos)}<b>${escapeHtml(s.name)}</b> · Idea B pyramid added (${escapeHtml(why)})\nBought ${escapeHtml(leg.symbol)} × ${leg.entry.qty} @ ${num(leg.entry.price)} · stop ${num(r2(leg.entry.price * P1.PHASE1.pyramid.floor))}`,
+      `Pyramid added: ${leg.symbol} @ ${num(leg.entry.price)}`, { title: `${s.name}: pyramid added` });
+    return pos;
+  }
+
+  async function runActions(posId, actions) {
+    for (const a of actions) {
+      const pos = getPosition(db, posId);
+      if (!pos || pos.status !== 'open') return;
+      if (a.type === 'closeOpp') await closeGroups(posId, ['opp', 'pyramid'], a.reason);
+      else if (a.type === 'closePyramid') await closeGroups(posId, ['pyramid'], a.reason);
+      else if (a.type === 'addPyramid') await addPyramid(posId, a.reason);
+    }
+  }
+
+  function openPackages() {
+    return db.prepare("SELECT * FROM trade_positions WHERE status = 'open' AND plan IS NOT NULL").all().map(rowToPosition).filter(isPackage);
+  }
+
+  function openPaSpreads() {
+    return db.prepare("SELECT * FROM trade_positions WHERE status = 'open' AND plan IS NOT NULL").all().map(rowToPosition).filter((p) => p.plan?.paHma);
+  }
+
+  /** Every minute: expiry-day exit, 15m-close rules for Phase-1 Opp legs, and PA-HMA 50-OTM spread lifecycle (92% decay, 1.05R SL, Master HLM-D & 2-Step Snapback TP). */
+  async function manage(now = clock()) {
+    for (const pos of openPackages()) {
+      await serial(queueKey(pos), async () => {
+        let cur = getPosition(db, pos.id);
+        if (!cur || cur.status !== 'open') return;
+        const p1 = cur.plan.p1 || { expiry: cur.expiry, lastBarTs: Infinity };
+        if (P1.expiryExitDue(p1, now)) { await closeGroups(cur.id, ['hedge', 'spread', 'opp', 'pyramid'], 'expiry day'); return; }
+        const upTo = P1.lastClosedBar(now);
+        const opp = openLeg(cur, 'opp');
+        if (!opp || !(upTo > p1.lastBarTs) || !nseOpen(now)) return;
+        const bars = P1.optionBars(await barsFor(opp.token, now)).filter((b) => b.ts > p1.lastBarTs && b.ts <= upTo);
+        for (const bar of bars) {
+          cur = getPosition(db, pos.id);
+          if (!cur || cur.status !== 'open') return;
+          const st = cur.plan.p1;
+          const r = P1.onBar(st, bar, { oppOpen: !!openLeg(cur, 'opp'), pyramidOpen: !!openLeg(cur, 'pyramid') });
+          patchPosition(db, cur.id, { plan: { ...cur.plan, p1: r.state } }, clock());
+          await runActions(cur.id, r.actions);
+        }
+      }).catch((e) => log.warn?.(`[TRADE] package ${pos.id}: ${e.message}`));
+    }
+
+    for (const pos of openPaSpreads()) {
+      await serial(queueKey(pos), async () => {
+        const cur = getPosition(db, pos.id);
+        if (!cur || cur.status !== 'open' || !nseOpen(now)) return;
+        const istNow = P1.istOf(now);
+        if (cur.expiry && istNow.slice(0, 10) >= cur.expiry && istNow.slice(11, 16) >= '15:15') {
+          await closeSpread(cur.id, 'expiry exit');
+          return;
+        }
+        const buyLeg = cur.legs.find((l) => l.role === 'buy');
+        const sellLeg = cur.legs.find((l) => l.role === 'sell');
+        if (!buyLeg || !sellLeg) return;
+        const cred = Number(cur.plan?.entryCredit ?? ((sellLeg.entry?.price ?? 0) - (buyLeg.entry?.price ?? 0)));
+        if (!(cred > 0)) return;
+        const slMult = cur.plan?.flipped ? 0.70 : 1.05;
+
+        // Live LTP check for 92% credit decay target & 1.05R / 0.70R broker catastrophe stop
+        try {
+          const qt = await ltpOf([buyLeg, sellLeg]);
+          const debNow = Math.max(0.05, (qt[sellLeg.token] ?? 0) - (qt[buyLeg.token] ?? 0));
+          if (Number.isFinite(qt[sellLeg.token]) && Number.isFinite(qt[buyLeg.token])) {
+            if (debNow <= 0.08 * cred) {
+              await closeSpread(cur.id, '92% credit decay');
+              return;
+            }
+            if ((debNow - cred) >= slMult * cred) {
+              await closeSpread(cur.id, '1.05R broker sl');
+              return;
+            }
+          }
+        } catch { /* fall through to 15m closed-bar lifecycle */ }
+
+        const upTo = P1.lastClosedBar(now);
+        if (!(upTo > (cur.plan?.lastBarTs || 0)) || !(fetchBars || kiteFor)) return;
+        const [rawSold, rawBuy] = await Promise.all([barsFor(sellLeg.token, now, 16), barsFor(buyLeg.token, now, 16)]);
+        const soldBars = P1.optionBars(rawSold).filter((b) => b.ts <= upTo);
+        const buyBars = P1.optionBars(rawBuy).filter((b) => b.ts <= upTo);
+        if (soldBars.length < 10 || !buyBars.length) return;
+        const latestBar = soldBars.at(-1);
+        const buyMap = new Map(buyBars.map((b) => [b.ist, b.close]));
+        const latestBuyClose = buyMap.get(latestBar.ist) ?? buyBars.at(-1).close;
+        const barDeb = Math.max(0.05, latestBar.close - latestBuyClose);
+
+        const openedTs = cur.plan?.openedBarTs ?? cur.signalTs ?? 0;
+        let entryIdx = soldBars.findIndex((b) => b.ts >= openedTs);
+        if (entryIdx < 0) entryIdx = Math.max(0, soldBars.length - 2);
+
+        // Check GIFT 15m HMA 50 alignment at latest closed 15m bar
+        let giftAgainstHma50 = false;
+        try {
+          const giftRows = db.prepare("SELECT ts, close FROM candles WHERE instrument_token = 291849 AND interval = '15minute' AND ts <= ? ORDER BY ts DESC LIMIT 70").all(upTo).reverse();
+          if (giftRows.length >= 58) {
+            const gh50 = computeHMASeries(giftRows, 50);
+            const gLast = giftRows.at(-1);
+            const hLast = gh50.at(-1);
+            if (Number.isFinite(hLast)) {
+              giftAgainstHma50 = cur.side === 'long' ? gLast.close < hLast : gLast.close > hLast;
+            }
+          }
+        } catch { /* ignore if GIFT cache absent */ }
+
+        const hlm = evaluateSoldOptionHlmLifecycle({
+          optionBars: soldBars,
+          entryIndex: entryIdx,
+          atIndex: soldBars.length - 1,
+          expiryDate: cur.expiry,
+          prevWeekFib: cur.plan?.prevWeekFib ?? undefined,
+          giftAgainstHma50,
+          spreadCredit: cred,
+          spreadDebit: barDeb,
+        });
+        patchPosition(db, cur.id, { plan: { ...cur.plan, prevWeekFib: hlm.prevWeekFib ?? cur.plan?.prevWeekFib ?? null, lastBarTs: latestBar.ts } }, clock());
+        if (hlm.earlyStop) {
+          await closeSpread(cur.id, hlm.reason);
+        }
+      }).catch((e) => log.warn?.(`[TRADE] pa-hma ${pos.id}: ${e.message}`));
+    }
+  }
+
+  /** Fixed-price stops (Opp −35% while the GIFT trade is open, pyramid 0.72×) on the tick. */
+  const stopping = new Set();
+  function onPackagePrice(token, ltp) {
+    for (const pos of pkgWatch) {
+      const opp = openLeg(pos, 'opp') || openLeg(pos, 'pyramid');
+      if (!opp || opp.token !== Number(token) || stopping.has(pos.id)) continue;
+      const actions = P1.onTick(pos.plan.p1, ltp, { oppOpen: !!openLeg(pos, 'opp'), pyramidOpen: !!openLeg(pos, 'pyramid') });
+      if (!actions.length) continue;
+      stopping.add(pos.id);
+      serial(queueKey(pos), () => runActions(pos.id, actions))
+        .catch((e) => log.warn?.(`[TRADE] stop ${pos.id}: ${e.message}`))
+        .finally(() => { stopping.delete(pos.id); refreshWatch(); });
+    }
+  }
+
   /** Ask before opening (confirm mode). */
   async function askOpen(s, trade, prefs, now) {
     const id = randomUUID();
-    db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, expires_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'awaiting', ?, 0, '[]', ?, ?, ?)`).run(id, s.id, tradingSettings(db).live ? 'live' : 'paper', trade.side, trade.entryTs, prefs.lots, now + CONFIRM_TTL_MS, now, now);
+    const pkg = prefs.package === 'phase1';
+    db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, plan, expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'awaiting', ?, 0, '[]', ?, ?, ?, ?)`).run(id, s.id, tradingSettings(db).live ? 'live' : 'paper', trade.side, trade.entryTs, prefs.lots, pkg ? J({ package: 'phase1', units: prefs.lots }) : null, now + CONFIRM_TTL_MS, now, now);
     let hint = '';
-    try {
-      const plan = planSpread({ side: trade.side, niftyLtp: await niftyLtp(), width: s.config.spread?.width || 300, lots: prefs.lots, instruments: await loadInstruments(), now });
+    if (pkg) {
+      try {
+        const plan = P1.planPackage({ side: trade.side, niftyLtp: await niftyLtp(), instruments: await loadInstruments(), now });
+        hint = `\n${P1.packageText(plan)} · ${plan.expiry} · ${prefs.lots} unit${prefs.lots > 1 ? 's' : ''} (strikes from NIFTY ${num(plan.niftyLtp)} now)`;
+      } catch { /* shown without strikes */ }
+    } else try {
+      const shortOffset = s.config?.type === 'price-action-hma' ? 50 : 0;
+      const plan = planSpread({ side: trade.side, niftyLtp: await niftyLtp(), width: s.config.spread?.width || 300, shortOffset, lots: prefs.lots, instruments: await loadInstruments(), now });
       hint = `\n${spreadText(plan)} · ${plan.expiry} · ${prefs.lots} lot${prefs.lots > 1 ? 's' : ''} (strikes from NIFTY ${num(plan.niftyLtp)} now)`;
     } catch { /* shown without strikes */ }
     await notify(
       `🔔 <b>${escapeHtml(s.name)}</b> · ${SIDE[trade.side]} entry at ${num(trade.entry)} · SL ${num(trade.stop)}${hint}\nPlace the spread? (valid 15 min)`,
       `${SIDE[trade.side]} entry at ${num(trade.entry)}. Place the spread?${hint.replace('\n', ' ')}`,
-      { title: `${s.name}: place ${trade.side} spread?`, action: { op: `trade:${id}:open`, label: 'Place spread' }, buttons: [[{ text: 'Place 300W spread', callback_data: `tr:${id}:open` }, { text: 'Skip', callback_data: `tr:${id}:skip` }]], tag: `trade-${id}` },
+      { title: `${s.name}: place ${trade.side} ${pkg ? 'package' : 'spread'}?`, action: { op: `trade:${id}:open`, label: pkg ? 'Place package' : 'Place spread' }, buttons: [[{ text: pkg ? 'Place Phase-1 package' : 'Place 300W spread', callback_data: `tr:${id}:open` }, { text: 'Skip', callback_data: `tr:${id}:skip` }]], tag: `trade-${id}` },
     );
     return id;
   }
@@ -567,7 +960,13 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
         if (want.has(`${p.side}:${p.signalTs}`)) continue;
         if (p.status === 'awaiting') { patchPosition(db, p.id, { status: 'expired', error: 'The strategy no longer has this trade' }, now); continue; }
         if (!['open', 'partial'].includes(p.status)) continue;
+        if (isPackage(p) && p.plan?.p1?.phase === 'runner') continue; // spread already closed; Opp/pyramid managed on their own
         const reason = ctx.exitReason || 'strategy exit';
+        if (isPackage(p)) {
+          if (prefs.mode === 'auto') await endCore(p.id, reason, ctx.exitReason);
+          else if (!p.exitRequestedAt) { patchPosition(db, p.id, { plan: { ...p.plan, giftExit: ctx.exitReason || null } }, now); await askClose(s, p, reason, now); }
+          continue;
+        }
         if (prefs.mode === 'auto') await closeSpread(p.id, reason);
         else if (!p.exitRequestedAt) await askClose(s, p, reason, now);
       }
@@ -578,10 +977,22 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
         if (!(t.entryTs >= (prefs.since || 0) - 15 * 60000)) continue;
         const seen = db.prepare('SELECT 1 FROM trade_positions WHERE strategy_id = ? AND side = ? AND signal_ts = ?').get(s.id, t.side, t.entryTs);
         if (seen) continue;
+        if (prefs.package === 'phase1') {
+          // Backtest: a new signal is not taken while the previous package (runner / pyramid) is still open.
+          const busy = db.prepare("SELECT * FROM trade_positions WHERE strategy_id = ? AND status IN ('open','partial','closing')").all(s.id).map(rowToPosition).find((p) => isPackage(p) && p.plan?.p1?.phase === 'runner');
+          if (busy) {
+            db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, plan, error, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, 'skipped', ?, 0, '[]', ?, ?, ?, ?)`).run(randomUUID(), s.id, tradingSettings(db).live ? 'live' : 'paper', t.side, t.entryTs, prefs.lots, J({ package: 'phase1', units: prefs.lots }), 'The previous package (Opp runner / pyramid) is still open', now, now);
+            continue;
+          }
+        }
         if (prefs.mode === 'auto') {
           const id = randomUUID();
-          db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'planned', ?, 0, '[]', ?, ?)`).run(id, s.id, tradingSettings(db).live ? 'live' : 'paper', t.side, t.entryTs, prefs.lots, now, now);
+          const initPlan = prefs.package === 'phase1'
+            ? J({ package: 'phase1', units: prefs.lots })
+            : (s.config?.type === 'price-action-hma' ? J({ paHma: true, flipped: !!t.flipped }) : null);
+          db.prepare(`INSERT INTO trade_positions (id, strategy_id, mode, side, signal_ts, status, lots, qty, legs, plan, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'planned', ?, 0, '[]', ?, ?, ?)`).run(id, s.id, tradingSettings(db).live ? 'live' : 'paper', t.side, t.entryTs, prefs.lots, initPlan, now, now);
           await openSpread(id);
         } else {
           await askOpen(s, t, prefs, now);
@@ -607,6 +1018,11 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
       return { message: p.status === 'open' ? 'Spread placed' : `Not placed: ${p.error}`, position: p };
     }
     if (!['open', 'partial'].includes(pos.status)) return { message: `Already ${pos.status}`, position: pos };
+    // A package whose GIFT trade ended (confirm mode): close the spread and apply the runner rule.
+    if (isPackage(pos) && pos.exitRequestedAt && pos.plan?.p1?.phase !== 'runner') {
+      const p = await serial(queueKey(pos), () => endCore(id, pos.exitReason || 'strategy exit', pos.plan?.giftExit));
+      return { message: p.status === 'closed' ? `Closed · ${rupees(p.pnl)}` : p.plan?.p1?.phase === 'runner' ? 'Spread closed; Opp kept as runner' : `Not closed: ${p.error}`, position: p };
+    }
     const p = await serial(queueKey(pos), () => closeSpread(id, pos.exitReason || 'closed by you'));
     return { message: p.status === 'closed' ? `Closed · ${rupees(p.pnl)}` : `Not closed: ${p.error}`, position: p };
   }
@@ -651,7 +1067,16 @@ export function createTrader(db, { kiteFor = null, loadInstruments = null, quote
   }
 
   refreshWatch();
-  return { reconcile, act, openSpread, closeSpread, openTrigger, previewSpread, onPrice, setExits, feedTokens, blockedReason, wanted: (id) => strategyPrefs(db, id).mode !== 'alerts' };
+  if (manageEveryMs > 0) {
+    let busy = false;
+    const timer = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      manage().catch((e) => log.warn?.(`[TRADE] manage: ${e.message}`)).finally(() => { busy = false; });
+    }, manageEveryMs);
+    timer.unref?.();
+  }
+  return { reconcile, act, openSpread, closeSpread, openTrigger, previewSpread, onPrice, setExits, feedTokens, blockedReason, manage, wanted: (id) => strategyPrefs(db, id).mode !== 'alerts' };
 }
 
 // ---------- /api/trading ----------

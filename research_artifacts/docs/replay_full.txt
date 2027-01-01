@@ -1,0 +1,78 @@
+campaigns analysed: 514 | opp leg available: 514
+
+=== A. TREND ALIGNMENT LADDER (GIFT -> own option -> opposite option) ===
+  GIFT with trend                                                 272 | WR  52.0% | PF  1.43 |   +3,592,139 | avg   +13,206
+  GIFT against trend                                              242 | WR  42.7% | PF  0.76 |   -1,595,592 | avg    -6,593
+  -- subset with both CE & PE charts: 460 --
+  L0 GIFT against, option legs also against                        81 | WR  37.0% | PF  0.90 |     -221,047 | avg    -2,729
+  L0b GIFT against, but option legs aligned (option leads)         77 | WR  46.7% | PF  0.90 |     -169,432 | avg    -2,200
+  L1 GIFT with, option legs NOT confirming                        104 | WR  49.0% | PF  0.93 |     -208,004 | avg    -2,000
+  L2 GIFT with + own option trending, opp NOT falling              15 | WR  60.0% | PF 24.39 |     +686,045 | avg   +45,736
+  L2b GIFT with + opp falling, own option NOT trending             63 | WR  50.0% | PF  2.32 |   +1,346,944 | avg   +21,380
+  L3 FULL STACK: GIFT with + own up + opp down                     64 | WR  57.8% | PF  1.40 |   +1,186,026 | avg   +18,532
+  L3 + outside GIFT chop                                           50 | WR  56.0% | PF  1.19 |     +499,776 | avg    +9,996
+  Opp leg in SMA50-between chop (opp 'btw')                       109 | WR  42.6% | PF  1.36 |   +1,027,138 | avg    +9,423
+  Opp leg ABOVE its SMA50 (opp still strong)                       91 | WR  42.9% | PF  2.00 |   +1,299,768 | avg   +14,283
+  Opp leg BELOW its SMA50 (opp weak)                              369 | WR  48.9% | PF  1.06 |     +739,604 | avg    +2,004
+
+=== B. SAME LADDER, NAKED BUYS ONLY ===
+  Naked buys, all (with both charts)                              351 | WR  50.3% | PF  1.20 |   +2,369,598 | avg    +6,751
+    full stack                                                     50 | WR  58.0% | PF  1.36 |   +1,037,523 | avg   +20,750
+    everything else                                               301 | WR  49.0% | PF  1.15 |   +1,332,075 | avg    +4,425
+    own option BELOW its SMA50 at entry (bought weakness)         214 | WR  46.0% | PF  1.09 |     +626,385 | avg    +2,927
+    own option ABOVE SMA50 & HMA50>HMA130 (bought strength)       117 | WR  54.8% | PF  1.38 |   +1,716,405 | avg   +14,670
+
+=== C. REPLAY OF NAKED OPTION BUYS (main leg) ===
+  trades 390 | actual main-leg P&L +3,073,609 | with -35% stop + HMA50 trail +1,216,571 | difference -1,857,039
+    exit by -35% stop   :  94 | actual   -8,069,136 | rule   -5,557,589
+    exit by HMA50 trail :  53 | actual   +4,860,391 | rule   +2,428,157
+    exit by user exit   : 243 | actual   +6,282,355 | rule   +4,346,003
+  winners the stop would have cut: 24 | profit lost -1,991,508
+  green (>= +20%) then closed in loss: 75 | P&L -5,410,860
+  winners: captured 43% of the available move on average (median 44%)
+  losers: average MAE -36% | 119 were up >10% at some point
+
+=== D. BEST 15 ===
+  2026-11-04 11:51 long  NAKED_BUY       43L | GIFT WITH | own UP/>S opp n/a | E |  +1,503,202 | MFE +309% MAE  -14% rule   +953,118 (user exit) | NIFTY26N0923750CE
+  2026-02-11 12:59 short NAKED_BUY       54L | GIFT WITH chop | own UP/<S opp DN/<S | D |    +901,290 | MFE +192% MAE  -15% rule    +74,851 (HMA50 trail) | NIFTY2621726000PE
+  2026-12-10 09:23 short NAKED_BUY       73L | GIFT WITH | own UP/>S opp DN/<S | Z |    +786,233 | MFE  +80% MAE  -13% rule    +58,880 (HMA50 trail) | NIFTY26D1526050PE
+  2026-10-21 09:21 short NAKED_BUY       49L | GIFT WITH | own UP/>S opp DN/<S | E |    +609,257 | MFE +131% MAE  -16% rule   +194,532 (HMA50 trail) | NIFTY26OCT23050PE
+  2026-10-26 09:18 long  NAKED_BUY       60L | GIFT WITH chop | own UP/<S opp up/<S | E |    +544,506 | MFE +105% MAE  -27% rule   +135,227 (user exit) | NIFTY26OCT22500CE
+  2026-03-18 15:25 short NAKED_BUY       27L | GIFT AGNST | own dn/<S opp up/>S | E |    +502,522 | MFE +172% MAE   -4% rule   +502,522 (user exit) | NIFTY2632423650PE
+  2026-10-07 11:26 short NAKED_BUY       18L | GIFT WITH | own dn/<S opp up/<S | E |    +459,073 | MFE +151% MAE   -8% rule    +29,074 (HMA50 trail) | NIFTY26O1322900PE
+  2025-12-18 13:36 long  NAKED_BUY       28L | GIFT WITH chop | own UP/>S opp DN/<S | E |    +428,415 | MFE  +96% MAE  -22% rule    +55,800 (HMA50 trail) | NIFTY25D2325650CE
+  2026-10-29 12:45 long  NAKED_BUY       63L | GIFT WITH | own UP/>S opp DN/<S | A |    +378,908 | MFE  +60% MAE   -7% rule   +138,047 (HMA50 trail) | NIFTY26N0322700CE
+  2026-01-28 13:42 long  NAKED_BUY       40L | GIFT AGNST chop | own UP/<S opp DN/<S | E |    +366,502 | MFE  +36% MAE  -16% rule   +222,885 (user exit) | NIFTY2620325000CE
+  2026-02-26 13:09 short NAKED_BUY       54L | GIFT WITH | own UP/>S opp up/<S | E |    +359,876 | MFE  +50% MAE  -31% rule   +164,143 (user exit) | NIFTY2630225650PE
+  2026-03-06 12:51 short NAKED_BUY       54L | GIFT AGNST | own dn/<S opp up/<S | E |    +352,544 | MFE  +79% MAE   -2% rule   +176,306 (user exit) | NIFTY2631024500PE
+  2026-01-20 09:30 short NAKED_BUY       27L | GIFT WITH | own UP/>S opp DN/<S | E |    +322,462 | MFE +186% MAE  -16% rule   +322,462 (user exit) | NIFTY2612025600PE
+  2026-10-12 09:21 short NAKED_BUY       27L | GIFT WITH | own dn/<S opp up/>S | E |    +312,179 | MFE +181% MAE  -24% rule   +312,179 (user exit) | NIFTY26O1322650PE
+  2026-10-19 11:11 short NAKED_BUY       51L | GIFT WITH | own UP/<S opp DN/<S | E |    +306,008 | MFE +284% MAE   -3% rule   +473,548 (HMA50 trail) | NIFTY26O1923100PE
+
+=== E. WORST 15 ===
+  2026-09-23 09:36 long  NAKED_BUY      119L | GIFT WITH | own dn/<S opp up/<S | C |    -798,980 | MFE  +37% MAE -100% rule    +42,296 (HMA50 trail) | NIFTY26SEP23300CE
+  2026-03-27 09:15 long  NAKED_BUY      285L | GIFT WITH | own UP/>S opp DN/<S | E |    -637,904 | MFE  +27% MAE -100% rule   -137,280 (-35% stop) | NIFTY26MAR23150CE
+  2026-02-06 14:56 short NAKED_BUY      137L | GIFT AGNST | own UP/<S opp up/<S | C |    -562,159 | MFE   +8% MAE  -90% rule   -247,982 (-35% stop) | NIFTY2621026000PE
+  2026-11-19 10:02 short NAKED_BUY       54L | GIFT WITH | own UP/>S opp DN/<S | E |    -543,205 | MFE  +11% MAE  -99% rule   -130,292 (-35% stop) | NIFTY26NOV25400PE
+  2026-03-04 14:30 short NAKED_BUY       54L | GIFT AGNST chop | own UP/>S opp n/a | E |    -442,289 | MFE   +7% MAE  -62% rule   -189,184 (-35% stop) | NIFTY2631024500PE
+  2026-04-13 10:21 short NAKED_BUY       54L | GIFT WITH | own UP/>S opp DN/<S | E |    -406,175 | MFE  +50% MAE -100% rule    -78,147 (-35% stop) | NIFTY2641323800PE
+  2026-01-16 13:03 long  NAKED_BUY       27L | GIFT WITH | own UP/>S opp DN/<S | E |    -400,439 | MFE   +4% MAE  -81% rule   -174,552 (-35% stop) | NIFTY2612025500CE
+  2026-04-01 10:10 long  NAKED_BUY       24L | GIFT WITH | own n/a opp n/a | E |    -386,218 | MFE   +6% MAE  -80% rule   -134,763 (-35% stop) | NIFTY2640722850CE
+  2026-08-25 13:05 long  NAKED_BUY      166L | GIFT WITH chop | own dn/<S opp up/<S | E |    -371,312 | MFE  +15% MAE  -95% rule    -36,855 (-35% stop) | NIFTY26AUG24200PE
+  2025-12-01 09:19 long  NAKED_BUY       88L | GIFT AGNST | own dn/<S opp up/<S | E |    -332,280 | MFE  +22% MAE -100% rule    -40,425 (-35% stop) | NIFTY25D0226250CE
+  2026-01-22 10:46 long  NAKED_BUY       39L | GIFT WITH | own n/a opp DN/<S | E |    -309,380 | MFE  +19% MAE  -68% rule    -71,665 (-35% stop) | NIFTY26JAN25150CE
+  2026-11-17 09:15 short NAKED_BUY      108L | GIFT WITH chop | own dn/<S opp up/<S | E |    -278,236 | MFE  +48% MAE  -82% rule    -55,271 (-35% stop) | NIFTY26N1725350PE
+  2025-12-05 09:15 long  NAKED_BUY       28L | GIFT AGNST | own UP/>S opp DN/<S | E |    -252,150 | MFE  +57% MAE  -47% rule   +123,056 (HMA50 trail) | NIFTY25D0925800CE
+  2026-12-11 12:20 short NAKED_BUY       68L | GIFT AGNST chop | own UP/>S opp DN/<S | Z |    -250,828 | MFE  +24% MAE  -56% rule    -67,715 (-35% stop) | NIFTY26D1525700PE
+  2026-01-14 09:21 short NAKED_BUY       54L | GIFT AGNST | own dn/<S opp up/<S | E |    -221,826 | MFE   +7% MAE  -38% rule   -104,432 (-35% stop) | NIFTY2612025500CE
+
+=== F. AVERAGING DOWN vs RULE (first order only) ===
+  averaged down     :  76 | actual   -4,178,440 | first-order + rules   -2,450,229
+  no averaging down : 314 | actual   +7,252,050 | first-order + rules   +3,666,800
+
+=== G. RULE REPLAY BY ALIGNMENT (naked buys, first order) ===
+  GIFT with                       : 210 | actual   +4,132,329 | rules   +1,554,262 | rule WR 46.2%
+  GIFT against                    : 180 | actual   -1,058,719 | rules     -337,691 | rule WR 38.3%
+  full stack (GIFT+own+opp)       :  50 | actual   +1,092,746 | rules     +117,641 | rule WR 48.0%
+  own option bought weak (<SMA50) : 219 | actual   +1,171,897 | rules     +583,566 | rule WR 41.1%
+  opp leg in SMA50-between chop   :  90 | actual   +1,705,375 | rules     +995,988 | rule WR 42.2%

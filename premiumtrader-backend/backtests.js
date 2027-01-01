@@ -9,6 +9,7 @@ import { trendWarmup, computeTrendSeries } from './strategy/indicators.js';
 import { describeTrend, INDICATOR_LABEL, normalizeConfig } from './strategy/config.js';
 import { ensureCandles, getCandles, todayIST } from './candles.js';
 import { getStrategy, requireSession } from './strategies.js';
+import { getCachedOptionStore } from './optionStore.js';
 
 export class BacktestError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -53,7 +54,7 @@ const running = new Set(); // strategy ids with a backtest in progress
  * Run and persist a backtest.
  * @param {function} fetchHistorical (token, interval, from, to) => Promise<candles> — Kite, or a stub in tests
  */
-export async function runStrategyBacktest(db, fetchHistorical, { strategyId, from, to, now = Date.now() }) {
+export async function runStrategyBacktest(db, fetchHistorical, { strategyId, from, to, now = Date.now(), archiveDb = null }) {
   const strategy = getStrategy(db, strategyId);
   if (!strategy) throw new BacktestError('Strategy not found', 404);
   validateRange(from, to, now);
@@ -85,14 +86,18 @@ export async function runStrategyBacktest(db, fetchHistorical, { strategyId, fro
     }
 
     let executionCandles = null;
-    if (config.type === 'hma-cross-pullback' && config.execution === 'nifty50') {
+    if ((config.type === 'hma-cross-pullback' || config.type === 'price-action-hma') && config.execution === 'nifty50') {
       const niftySource = { token: 256265, interval: config.timeframe, from, to };
       await ensureCandles(db, fetchHistorical, { ...niftySource, now });
       executionCandles = getCandles(db, niftySource);
+      if ((!executionCandles || !executionCandles.length) && archiveDb) {
+        try { executionCandles = getCandles(archiveDb, niftySource); } catch { /* ignore */ }
+      }
     }
 
+    const optionStore = config.type === 'price-action-hma' ? getCachedOptionStore(db, { archiveDb }) : null;
     const computeStarted = Date.now();
-    const result = runStrategy({ candles, from, to, config, executionCandles });
+    const result = runStrategy({ candles, from, to, config, executionCandles, optionStore });
     const finished = Date.now();
 
     const info = {
@@ -101,6 +106,7 @@ export async function runStrategyBacktest(db, fetchHistorical, { strategyId, fro
       setups: result.setups ? result.setups.length : null,
       skipped: result.skipped,
       candles: candles.length,
+      realOptionContracts: optionStore?.hasOptionHistory() ? optionStore.contractCount : 0,
       loadedFrom: loadFrom,
       loadedTo: loadTo,
       overlaySummary: result.overlaySummary || null,
@@ -235,7 +241,7 @@ export function chartWindow(db, backtest, { at = null, before = 120, after = 80 
   };
 }
 
-export function backtestsRouter(db, { verifyToken, kiteFor }) {
+export function backtestsRouter(db, { verifyToken, kiteFor, archiveDb = null }) {
   const r = express.Router();
   r.use(requireSession(db, verifyToken));
 
@@ -252,7 +258,7 @@ export function backtestsRouter(db, { verifyToken, kiteFor }) {
       const token = req.headers.authorization.slice(7);
       const kc = kiteFor(token);
       const fetchHistorical = (instrumentToken, interval, f, t) => kc.getHistoricalData(instrumentToken, interval, f, t, false, false);
-      res.status(201).json(await runStrategyBacktest(db, fetchHistorical, { strategyId, from, to }));
+      res.status(201).json(await runStrategyBacktest(db, fetchHistorical, { strategyId, from, to, archiveDb }));
     } catch (e) { fail(res, e); }
   });
 

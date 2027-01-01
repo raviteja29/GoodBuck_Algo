@@ -2,7 +2,7 @@
 
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { normalizeConfig, describeConfig, INDICATOR_TYPES, DEFAULT_CONFIG, DEFAULT_CROSS_CONFIG, DEFAULTS_BY_TYPE, STRATEGY_TYPES, HOLDING_MODES, TARGET_MODES, STOP_MODES, POSITION_MODES, SETUP_CATALOGUE, TIMEFRAMES } from './strategy/config.js';
+import { normalizeConfig, describeConfig, INDICATOR_TYPES, DEFAULT_CONFIG, DEFAULT_CROSS_CONFIG, DEFAULT_PA_HMA_CONFIG, DEFAULTS_BY_TYPE, STRATEGY_TYPES, HOLDING_MODES, TARGET_MODES, STOP_MODES, POSITION_MODES, SETUP_CATALOGUE, PA_SETUP_CATALOGUE, PA_INSTRUMENT_MODES, TIMEFRAMES } from './strategy/config.js';
 import { loadKiteSession, saveKiteSession } from './kiteSession.js';
 import { getMeta, setMeta } from './db/index.js';
 
@@ -129,6 +129,18 @@ export function seedRedCandleStrategy(db) {
   return made;
 }
 
+/** Seed the standalone Price-Action + HMA50/130/SMA50 Weekly Spread & Condor strategy (Rs 20L / Rs 40k/wk target). */
+export function seedPriceActionStrategy(db) {
+  if (getMeta(db, 'seeded_price_action_hma_v1')) return [];
+  const made = [createStrategy(db, {
+    name: 'Price Action HMA 50/130/SMA50 · ₹20L Weekly Spread & Condor',
+    config: DEFAULT_PA_HMA_CONFIG,
+    status: 'draft',
+  })];
+  setMeta(db, 'seeded_price_action_hma_v1', true);
+  return made;
+}
+
 /**
  * Only the logged-in Kite user may use these routes. The browser's token must
  * match the session the server holds; a different token (a fresh login, or one
@@ -179,6 +191,8 @@ export function strategiesRouter(db, { verifyToken } = {}) {
       stopModes: STOP_MODES,
       positionModes: POSITION_MODES,
       setups: SETUP_CATALOGUE,
+      paSetups: PA_SETUP_CATALOGUE,
+      paInstrumentModes: PA_INSTRUMENT_MODES,
       timeframes: TIMEFRAMES,
       indicators: INDICATOR_TYPES,
       statuses: STATUSES,

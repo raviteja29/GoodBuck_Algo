@@ -13,13 +13,17 @@ const STATUS = {
   closing: 'Closing…', closed: 'Closed', failed: 'Failed', skipped: 'Not placed', expired: 'Expired',
 };
 const MODE_LABEL = { alerts: 'Alerts only', confirm: 'Confirm', auto: 'Auto' };
-const spread = (p) => (p.shortStrike ? `Sell ${p.shortStrike} ${p.optionType} / Buy ${p.longStrike} ${p.optionType}` : '300W spread (strikes set when placed)');
+const isPkg = (p) => p.plan?.package === 'phase1';
+const spread = (p) => (p.shortStrike
+  ? `${isPkg(p) ? '3× ' : ''}Sell ${p.shortStrike} ${p.optionType} / Buy ${p.longStrike} ${p.optionType}${isPkg(p) && p.plan?.withOpp ? ` + Opp ${p.plan.oppStrike} ${p.plan.oppType}` : ''}`
+  : isPkg(p) ? 'Phase-1 package (strikes set when placed)' : '300W spread (strikes set when placed)');
+const PACKAGE_LABEL = { spread: '300W spread', phase1: 'Phase-1 package' };
 
 /** Mode + lots for one strategy (inside its row). */
 export function StrategyTradingControls({ s, prefs, onSaved, onError }) {
   const [busy, setBusy] = useState(false);
   const save = async (patch) => {
-    if (patch.mode === 'auto' && !window.confirm(`Auto: “${s.name}” will place and close 300W spreads by itself on its signals.\n\nContinue?`)) return;
+    if (patch.mode === 'auto' && !window.confirm(`Auto: “${s.name}” will place and close ${prefs.package === 'phase1' ? 'Phase-1 packages (3× 300W spread + Opp buy + Idea B pyramid)' : '300W spreads'} by itself on its signals.\n\nContinue?`)) return;
     setBusy(true);
     try { await LiveService.saveStrategyTrading(s.id, patch); await onSaved(); } catch (e) { onError(e.message); } finally { setBusy(false); }
   };
@@ -31,8 +35,15 @@ export function StrategyTradingControls({ s, prefs, onSaved, onError }) {
           <button key={m} type="button" role="radio" aria-checked={prefs.mode === m} disabled={busy} onClick={() => prefs.mode !== m && save({ mode: m })}>{label}</button>
         ))}
       </div>
+      <div className="gb-segmented" role="radiogroup" aria-label={`What ${s.name} trades`}>
+        {Object.entries(PACKAGE_LABEL).map(([k, label]) => (
+          <button key={k} type="button" role="radio" aria-checked={(prefs.package || 'spread') === k} disabled={busy}
+            title={k === 'phase1' ? 'Per unit: 3 lots 300W credit spread (sell 50 OTM) + 1 lot Opp buy (expiry ≥ 4 days) + Idea B pyramid. Skips skew ≥ 2.2 and 09:15 entries.' : 'One 300W credit spread per signal'}
+            onClick={() => (prefs.package || 'spread') !== k && save({ package: k })}>{label}</button>
+        ))}
+      </div>
       <label className="gb-live-lots">
-        Lots
+        {prefs.package === 'phase1' ? 'Units' : 'Lots'}
         <input type="number" min="1" max="100" step="1" defaultValue={prefs.lots} disabled={busy}
           onBlur={(e) => { const v = Number(e.target.value); if (v !== prefs.lots) save({ lots: v }); }} aria-label={`Lots for ${s.name}`} />
       </label>
@@ -85,7 +96,8 @@ export function TradingSettings({ state, reload, onError }) {
 
 function PositionRow({ p, name, onAct, busy }) {
   const pnl = p.status === 'closed' ? p.pnl : p.livePnl;
-  const legs = (p.legs || []).filter((l) => l.entry).map((l) => `${l.role === 'buy' ? 'B' : 'S'} ${num(l.entry.price)}${l.exit ? ` → ${num(l.exit.price)}` : ''}`).join(' · ');
+  const legs = (p.legs || []).filter((l) => l.entry).map((l) => `${l.label || (l.role === 'buy' ? 'B' : 'S')} ${num(l.entry.price)}${l.exit ? ` → ${num(l.exit.price)}` : ''}`).join(' · ');
+  const runner = isPkg(p) && p.plan?.p1?.phase === 'runner' && p.status === 'open';
   return (
     <tr className={p.status === 'awaiting' || p.exitRequestedAt ? 'gb-live-ask' : ''}>
       <td className="gb-live-nowrap">{fmtWhen(p.createdAt)}</td>
@@ -94,6 +106,7 @@ function PositionRow({ p, name, onAct, busy }) {
       <td>
         <span className={`gb-live-stage is-${p.status}`}>{STATUS[p.status] || p.status}</span>
         {p.exitRequestedAt && p.status === 'open' && <div className="gb-live-small" style={{ color: 'var(--gb-orange)' }}>Strategy exit: {p.exitReason}</div>}
+        {runner && <div className="gb-live-small">Spread closed · Opp runner (floor {num(p.plan.p1.floor)})</div>}
         {p.error && <div className="gb-live-small gb-neg">{p.error}</div>}
       </td>
       <td className={`gb-live-nowrap ${pnl > 0 ? 'gb-pos' : pnl < 0 ? 'gb-neg' : ''}`}>{Number.isFinite(pnl) ? rupees(pnl) : '—'}</td>
@@ -119,7 +132,7 @@ export default function LiveTrading({ state, reload, names }) {
   if (!state) return null;
   const act = async (p, what) => {
     if (what === 'close' && !window.confirm(`Close ${spread(p)}?\n\nSold leg is bought back first, then the bought leg is sold.`)) return;
-    if (what === 'open' && !window.confirm(`Place ${SIDE[p.side].toLowerCase()} 300W spread (${p.lots} lot${p.lots > 1 ? 's' : ''})?\n\nBuy leg first, then the sell leg.${state.settings.live ? '\n\nREAL ORDERS.' : '\n\nPaper: no orders.'}`)) return;
+    if (what === 'open' && !window.confirm(`Place ${SIDE[p.side].toLowerCase()} ${isPkg(p) ? `Phase-1 package (${p.lots} unit${p.lots > 1 ? 's' : ''})` : `300W spread (${p.lots} lot${p.lots > 1 ? 's' : ''})`}?\n\nBuy leg first, then the sell leg.${state.settings.live ? '\n\nREAL ORDERS.' : '\n\nPaper: no orders.'}`)) return;
     setBusy(p.id); setError(null);
     try { const r = await LiveService.positionAction(p.id, what); setMsg(r.message); await reload(); } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
