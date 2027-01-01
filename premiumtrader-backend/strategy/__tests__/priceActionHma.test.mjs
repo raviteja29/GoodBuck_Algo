@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeNseATRSeries, computeFractalSwings } from '../indicators.js';
+import { computeNseATRSeries, computeFractalSwings, computeTrendSeries } from '../indicators.js';
 import { DEFAULT_PA_HMA_CONFIG, normalizeConfig, describeConfig } from '../config.js';
 import {
   runPriceActionHma,
@@ -8,6 +8,7 @@ import {
   computeSoldOptionPrevWeekFib,
   evaluateSoldOptionHlmLifecycle,
   matchesDualOptionSma50Mirror,
+  matchesSoldOptionLongStretchSlBreak,
 } from '../rules/priceActionHma.js';
 import { runStrategy } from '../backtest.js';
 
@@ -81,6 +82,7 @@ test('normalizeConfig validates price-action-hma defaults and catches invalid fi
   assert.equal(ok.config.risk.maxStop, 220);
   assert.equal(ok.config.pillars.roomToRunGuard, false);
   assert.ok(ok.config.paSetups.includes('dual-opt-sma50'));
+  assert.ok(ok.config.paSetups.includes('opt-long-sl-break'));
   assert.ok(describeConfig(ok.config).includes('PA (HMA 50/130 + SMA 50)'));
   assert.ok(describeConfig(ok.config).includes('guarded flip'));
 
@@ -350,4 +352,68 @@ test('2-Step Post-Spike Snapback Take-Profit holds Bar 1 of a vacuum spike (HMA5
   assert.equal(onSnapback.earlyStop, true);
   assert.equal(onSnapback.takeProfit, true);
   assert.equal(onSnapback.reason, 'hlm-post-spike-snapback-tp');
+});
+
+test('matchesSoldOptionLongStretchSlBreak triggers right on non-exhausted Long Stretch-Low SL break with Opposite SMA 50 support', () => {
+  // 1) Build 145 decaying bars down to a stretch floor of 48.0 (at idx 140 before bull cross at 141)
+  const sold = [];
+  for (let idx = 0; idx < 145; idx += 1) {
+    const px = Math.max(50, 150 - idx * 0.75);
+    sold.push({ open: px + 1, high: px + 2, low: idx === 140 ? 48.0 : px - 1.5, close: px });
+  }
+  // 2) Rally upward so HMA 50 crosses above HMA 130 and price separates > 1.03 x HMA 50
+  for (let r = 1; r <= 14; r += 1) {
+    const px = 52 + r * 4.0;
+    sold.push({ open: px - 1.5, high: px + 2, low: px - 2, close: px });
+  }
+  // Hold high plateau briefly so close sits > 1.03 x HMA 50 while HMA 50 is rising cleanly
+  for (const px of [112, 114, 115]) {
+    sold.push({ open: px - 1, high: px + 2, low: px - 1, close: px });
+  }
+  // 3) True pullback dip onto rising HMA 50 without breaking Long SL (48.0), closing >= HMA 50
+  const liveH50 = computeTrendSeries(sold, 'hma', 50).at(-1);
+  sold.push({ open: liveH50 + 10, high: liveH50 + 12, low: liveH50 - 1.5, close: liveH50 + 9 });
+  sold.push({ open: liveH50 + 9, high: liveH50 + 15, low: liveH50 + 6, close: liveH50 + 13 });
+  // 4) Subsequent rollover down to just above Long SL (48.0), then closing right below 48.0 (at 44.5)!
+  for (const px of [98, 84, 70, 58, 50.5]) {
+    sold.push({ open: px + 4, high: px + 5, low: px - 1, close: px });
+  }
+  sold.push({ open: 50.2, high: 50.8, low: 43.5, close: 44.5 });
+
+  // Opposite ATM option holding >= 0.96 x SMA 50 support
+  const oppUp = Array.from({ length: sold.length }, (_, idx) => {
+    const px = 60 + idx * 0.45;
+    return { open: px - 1, high: px + 2, low: px - 2, close: px };
+  });
+
+  const okBreak = matchesSoldOptionLongStretchSlBreak({
+    soldOptionBars: sold,
+    oppositeOptionBars: oppUp,
+    giftAlignedWithHma50: true,
+  });
+  assert.equal(okBreak.ok, true);
+  assert.equal(okBreak.reason, 'sold-long-stretch-sl-break-confirmed');
+  assert.equal(okBreak.stretchSl, 48);
+
+  // Veto if Opposite ATM is also decaying below SMA 50 (two-sided chop)
+  const oppChop = Array.from({ length: sold.length }, (_, idx) => {
+    const px = Math.max(25, 140 - idx * 0.55);
+    return { open: px + 1, high: px + 2, low: px - 2, close: px };
+  });
+  const chopVeto = matchesSoldOptionLongStretchSlBreak({
+    soldOptionBars: sold,
+    oppositeOptionBars: oppChop,
+    giftAlignedWithHma50: true,
+  });
+  assert.equal(chopVeto.ok, false);
+  assert.equal(chopVeto.reason, 'opposite-sma50-support-not-met');
+
+  // Veto if GIFT is not aligned with GIFT HMA 50
+  const giftVeto = matchesSoldOptionLongStretchSlBreak({
+    soldOptionBars: sold,
+    oppositeOptionBars: oppUp,
+    giftAlignedWithHma50: false,
+  });
+  assert.equal(giftVeto.ok, false);
+  assert.equal(giftVeto.reason, 'gift-not-aligned-with-hma50');
 });

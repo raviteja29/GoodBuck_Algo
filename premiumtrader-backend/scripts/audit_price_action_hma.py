@@ -609,6 +609,109 @@ def generate_candidate_events(ctx: dict) -> list[dict]:
             })
             break
 
+    # Family 5 (Option A Lock — V3): Sold-Option Long Stretch-Low SL Breakdown ('opt-long-sl-break')
+    sr_cache: dict[str, list] = {}
+
+    def get_true_long_sr(c: Optional[dict]):
+        if not c:
+            return None
+        sym = c["sym"]
+        if sym in sr_cache:
+            return sr_cache[sym]
+        cl_a, hi_a, lo_a = c["c"], c["h"], c["l"]
+        oh50, oh130 = c["h50"], c["h130"]
+        nb_c = len(cl_a)
+        out: list = [None] * nb_c
+        last_cross = 0
+        pending = None
+        active_sup = None
+        for idx_c in range(1, nb_c):
+            just_broke = False
+            if active_sup and not active_sup["broken"]:
+                if cl_a[idx_c] < active_sup["sl"] and cl_a[idx_c - 1] >= active_sup["sl"]:
+                    active_sup = dict(active_sup, broken=True, break_idx=idx_c)
+                    just_broke = True
+            if oh50[idx_c] is not None and oh50[idx_c - 1] is not None and oh130[idx_c] is not None and oh130[idx_c - 1] is not None:
+                if pending and not pending["dead"] and pending["touch"] is None:
+                    sl_p = pending["sl"]
+                    if lo_a[idx_c] <= sl_p:
+                        pending["dead"] = True
+                        pending = None
+                    else:
+                        lv = float(oh50[idx_c])
+                        if cl_a[idx_c - 1] > float(oh50[idx_c - 1]) * 1.03:
+                            pending["sep"] = True
+                        sloping = idx_c >= 2 and oh50[idx_c - 2] is not None and oh50[idx_c - 1] > oh50[idx_c - 2]
+                        if sloping and pending.get("sep"):
+                            if lo_a[idx_c] <= lv * 1.015 and lo_a[idx_c] <= lo_a[idx_c - 1] and cl_a[idx_c] >= lv and lv > sl_p * 1.06:
+                                active_sup = {"lvl": round(lv, 2), "sl": sl_p, "broken": False, "touch_idx": idx_c}
+                                pending = None
+                bear_c = oh50[idx_c - 1] >= oh130[idx_c - 1] and oh50[idx_c] < oh130[idx_c]
+                bull_c = (not bear_c) and oh50[idx_c - 1] <= oh130[idx_c - 1] and oh50[idx_c] > oh130[idx_c]
+                if bear_c or bull_c:
+                    if bull_c:
+                        w_st = max(last_cross, 0)
+                        sl_v = round(float(min(lo_a[w_st:idx_c + 1])), 2)
+                        pending = {"cross_idx": idx_c, "sl": sl_v, "touch": None, "dead": False, "sep": False}
+                    else:
+                        pending = None
+                    last_cross = idx_c
+            out[idx_c] = (active_sup, just_broke)
+        sr_cache[sym] = out
+        return out
+
+    last_v3_i = -99
+    for i in range(135, n):
+        if i - last_v3_i < 4:
+            continue
+        ist, o, h, lw, cl = bars[i]
+        hm = ist[11:16]
+        if not ("09:30" <= hm <= "14:45"):
+            continue
+        d_str = ist[:10]
+        if not ("2024-01-01" <= d_str <= "2026-12-31"):
+            continue
+        atr = atr14[i]
+        if not atr or atr <= 0 or h50[i] is None or (h - lw) > 2.2 * atr:
+            continue
+        ne = store.nearest_expiry(d_str, min_dte=1, max_dte=5)
+        if not ne:
+            continue
+        exp, dte = ne
+        sp = spot_at(ist)
+        if not sp:
+            continue
+        atm = int(round(sp / 50.0) * 50)
+        eff_risk = max(115.0, min(210.0, round(1.5 * atr, 2)))
+        for side, sold_k, sold_tp, opp_k, opp_tp, gift_ok in (
+            ("L", atm - 50, "PE", atm, "CE", cl > h50[i]),
+            ("S", atm + 50, "CE", atm, "PE", cl < h50[i]),
+        ):
+            if not gift_ok:
+                continue
+            sc = store.get_strict_15m_contract(exp, sold_k, sold_tp)
+            oc = store.get_strict_15m_contract(exp, opp_k, opp_tp)
+            if not sc or not oc or ist not in sc["idx"] or ist not in oc["idx"]:
+                continue
+            si, oi = sc["idx"][ist], oc["idx"][ist]
+            st_arr = get_true_long_sr(sc)
+            if not st_arr or si < 3 or not st_arr[si]:
+                continue
+            sup_s, broke_l_sl = st_arr[si]
+            if not (broke_l_sl and sc["c"][si] >= 22.0):
+                continue
+            if oc["s50"][oi] is None or oc["c"][oi] < oc["s50"][oi] * 0.96:
+                continue
+            last_v3_i = i
+            stop_px = (cl - eff_risk) if side == "L" else (cl + eff_risk)
+            events.append({
+                "kind": "directional", "i": i, "ist": ist, "side": side,
+                "family": "opt-long-sl-break", "label": "Sold Broke Long Stretch SL",
+                "gift_entry": cl, "stop_px": stop_px, "risk": eff_risk, "atr": atr,
+                "spot": sp, "exp": exp, "dte": dte,
+            })
+            break
+
     return sorted(
         events,
         key=lambda x: (
@@ -1383,7 +1486,7 @@ def main() -> int:
             "| Price-Action Setup Family | Trades | Win Rate | Profit Factor | Avg Net / Trade | Total Net Profit (`₹`) |",
             "|---|---:|---:|---:|---:|---:|",
         ])
-        for famk in ("trend-pullback", "bos-breakout", "liquidity-sweep", "trend-flip"):
+        for famk in ("trend-pullback", "bos-breakout", "liquidity-sweep", "dual-opt-sma50", "opt-long-sl-break", "trend-flip"):
             sub = fam_groups.get(famk, [])
             if not sub:
                 continue

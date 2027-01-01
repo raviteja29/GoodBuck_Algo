@@ -1,43 +1,39 @@
 untraded_no,expiry_date,fy,trading_days_in_week,nifty_spot_open,nifty_spot_high,nifty_spot_low,nifty_spot_close,weekly_range_pts,weekly_net_change_pts,raw_15m_pa_present,raw_15m_pa_bar_count,3c_dte1_5_signals,skip_category,senior_trader_verdict
-1,2024-01-25,FY23-24 (Q4 Jan-Mar),5,21615.2,21750.2,21137.2,21370.8,613.0,-244.5,YES,100,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-2,2024-02-01,FY23-24 (Q4 Jan-Mar),4,21433.1,21833.0,21429.6,21690.3,403.4,+257.2,YES,79,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-3,2024-03-28,FY23-24 (Q4 Jan-Mar),4,21932.2,22516.0,21883.3,22343.1,632.7,+410.9,YES,98,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-4,2024-06-06,FY24-25,5,22568.1,23338.7,21281.5,22849.0,2057.2,+281.0,YES,102,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-5,2024-06-20,FY24-25,4,23465.0,23664.0,23334.2,23579.2,329.8,+114.2,YES,101,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-6,2024-07-11,FY24-25,5,24213.3,24461.0,24141.8,24338.5,319.2,+125.2,YES,92,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-7,2024-07-18,FY24-25,4,24388.0,24837.8,24331.2,24779.3,506.6,+391.4,YES,102,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-8,2024-09-05,FY24-25,5,25249.7,25333.7,25083.8,25144.8,249.9,-104.9,YES,97,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-9,2024-09-19,FY24-25,5,25430.5,25612.0,25285.5,25445.0,326.4,+14.5,YES,99,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-10,2024-10-03,FY24-25,4,26248.2,26277.3,25230.3,25266.0,1047.0,-982.2,YES,85,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-11,2024-10-10,FY24-25,5,25181.9,25485.0,24694.3,25007.5,790.7,-174.4,YES,95,1,A3. Master HLM-D Veto (Sold Strike > PrevWk Option High),DO NOT TRADE — Option breaking above prior week's High
-12,2024-10-17,FY24-25,5,24985.3,25212.0,24728.9,24750.2,483.1,-235.1,YES,100,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-13,2024-11-07,FY24-25,4,24315.8,24537.6,23816.2,24194.6,721.4,-121.2,YES,79,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-14,2024-11-28,FY24-25,5,23411.8,24354.5,23359.0,23957.5,995.5,+545.7,YES,100,3,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-15,2024-12-26,FY24-25,4,23960.7,24065.8,23537.3,23760.3,528.5,-200.4,YES,103,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-16,2025-02-13,FY24-25,5,23649.5,23694.5,22798.3,23019.4,896.2,-630.1,YES,100,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-17,2025-03-06,FY24-25,5,22433.4,22556.5,21964.6,22529.2,591.9,+95.8,YES,97,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-18,2025-04-09,FY25-26,4,23190.4,23214.7,21743.7,22420.4,1471.0,-770.0,YES,82,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-19,2025-04-17,FY25-26,4,22695.4,23872.3,22695.4,23837.8,1176.9,+1142.3,YES,122,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-20,2025-06-12,FY25-26,5,24748.7,25222.4,24671.5,24856.0,551.0,+107.3,YES,101,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
-21,2025-06-19,FY25-26,5,24473.0,24982.0,24473.0,24744.7,509.0,+271.7,YES,97,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-22,2025-07-03,FY25-26,5,25576.7,25669.3,25378.8,25397.4,290.6,-179.2,YES,100,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-23,2025-07-10,FY25-26,5,25428.8,25548.7,25331.7,25348.2,217.0,-80.7,YES,97,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
-24,2025-08-28,FY25-26,4,25064.2,25084.8,24481.6,24533.1,603.2,-531.1,YES,100,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-25,2025-09-16,FY25-26,5,24991.0,25261.4,24915.0,25254.5,346.4,+263.5,YES,100,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-26,2025-09-23,FY25-26,5,25276.6,25449.0,25084.7,25185.8,364.3,-90.8,YES,104,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
-27,2025-10-20,FY25-26,4,25182.0,25926.2,25159.3,25850.7,766.9,+668.8,YES,83,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-28,2025-10-28,FY25-26,5,25901.2,26104.2,25718.2,25965.4,386.0,+64.2,YES,105,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-29,2025-12-02,FY25-26,5,25843.0,26325.8,25843.0,26057.0,482.8,+214.0,YES,105,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-30,2025-12-30,FY25-26,4,26170.7,26236.4,25878.0,25970.5,358.4,-200.1,YES,100,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-31,2026-01-06,FY25-26,5,25971.0,26373.2,25969.0,26174.7,404.2,+203.6,YES,103,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-32,2026-02-17,FY25-26,5,25997.5,26009.4,25372.7,25716.0,636.7,-281.5,YES,100,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-33,2026-04-13,FY26-27 (Apr-Dec),4,23855.2,24074.0,23555.6,23818.9,518.5,-36.2,YES,80,2,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-34,2026-06-16,FY26-27 (Apr-Dec),5,23234.0,24011.4,23072.0,23995.0,939.4,+761.0,YES,100,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
-35,2026-07-14,FY26-27 (Apr-Dec),5,24259.5,24300.0,23805.2,24035.2,494.8,-224.4,YES,98,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-36,2026-08-18,FY26-27 (Apr-Dec),5,24472.5,24473.3,24154.9,24154.9,318.4,-317.5,YES,103,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-37,2026-08-25,FY26-27 (Apr-Dec),5,24152.0,24334.5,24025.7,24334.5,308.9,+182.5,YES,101,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
-38,2026-10-06,FY26-27 (Apr-Dec),4,22665.0,22809.3,22217.3,22776.1,592.0,+111.1,YES,83,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
-39,2026-10-13,FY26-27 (Apr-Dec),5,22690.5,22722.0,22179.9,22722.0,542.0,+31.5,YES,100,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
-40,2026-10-19,FY26-27 (Apr-Dec),4,22715.8,23175.2,22559.0,22889.0,616.3,+173.2,YES,80,5,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
-41,2026-10-27,FY26-27 (Apr-Dec),5,23016.0,23120.9,22372.0,22749.8,748.9,-266.2,YES,118,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
-42,2026-12-18,FY26-27 (Apr-Dec),3,25791.2,25880.4,25455.9,25808.0,424.5,+16.9,YES,56,0,E. Holiday-Shortened / Dead-Chop Squeeze Week,DO NOT TRADE — Compressed holiday/squeeze week
+1,2024-02-01,FY23-24 (Q4 Jan-Mar),4,21433.1,21833.0,21429.6,21690.3,403.4,+257.2,YES,79,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+2,2024-03-28,FY23-24 (Q4 Jan-Mar),4,21932.2,22516.0,21883.3,22343.1,632.7,+410.9,YES,98,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+3,2024-06-06,FY24-25,5,22568.1,23338.7,21281.5,22849.0,2057.2,+281.0,YES,102,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+4,2024-06-20,FY24-25,4,23465.0,23664.0,23334.2,23579.2,329.8,+114.2,YES,101,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+5,2024-07-11,FY24-25,5,24213.3,24461.0,24141.8,24338.5,319.2,+125.2,YES,92,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+6,2024-07-18,FY24-25,4,24388.0,24837.8,24331.2,24779.3,506.6,+391.4,YES,102,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+7,2024-09-05,FY24-25,5,25249.7,25333.7,25083.8,25144.8,249.9,-104.9,YES,97,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+8,2024-09-19,FY24-25,5,25430.5,25612.0,25285.5,25445.0,326.4,+14.5,YES,99,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+9,2024-10-10,FY24-25,5,25181.9,25485.0,24694.3,25007.5,790.7,-174.4,YES,95,1,A3. Master HLM-D Veto (Sold Strike > PrevWk Option High),DO NOT TRADE — Option breaking above prior week's High
+10,2024-10-17,FY24-25,5,24985.3,25212.0,24728.9,24750.2,483.1,-235.1,YES,100,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+11,2024-11-07,FY24-25,4,24315.8,24537.6,23816.2,24194.6,721.4,-121.2,YES,79,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+12,2024-11-28,FY24-25,5,23411.8,24354.5,23359.0,23957.5,995.5,+545.7,YES,100,3,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+13,2024-12-26,FY24-25,4,23960.7,24065.8,23537.3,23760.3,528.5,-200.4,YES,103,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+14,2025-02-13,FY24-25,5,23649.5,23694.5,22798.3,23019.4,896.2,-630.1,YES,100,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+15,2025-03-06,FY24-25,5,22433.4,22556.5,21964.6,22529.2,591.9,+95.8,YES,97,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+16,2025-04-09,FY25-26,4,23190.4,23214.7,21743.7,22420.4,1471.0,-770.0,YES,82,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+17,2025-04-17,FY25-26,4,22695.4,23872.3,22695.4,23837.8,1176.9,+1142.3,YES,122,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+18,2025-06-12,FY25-26,5,24748.7,25222.4,24671.5,24856.0,551.0,+107.3,YES,101,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
+19,2025-06-19,FY25-26,5,24473.0,24982.0,24473.0,24744.7,509.0,+271.7,YES,97,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+20,2025-07-03,FY25-26,5,25576.7,25669.3,25378.8,25397.4,290.6,-179.2,YES,100,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+21,2025-07-10,FY25-26,5,25428.8,25548.7,25331.7,25348.2,217.0,-80.7,YES,97,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
+22,2025-08-28,FY25-26,4,25064.2,25084.8,24481.6,24533.1,603.2,-531.1,YES,100,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+23,2025-09-16,FY25-26,5,24991.0,25261.4,24915.0,25254.5,346.4,+263.5,YES,100,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+24,2025-09-23,FY25-26,5,25276.6,25449.0,25084.7,25185.8,364.3,-90.8,YES,104,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
+25,2025-10-20,FY25-26,4,25182.0,25926.2,25159.3,25850.7,766.9,+668.8,YES,83,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+26,2025-10-28,FY25-26,5,25901.2,26104.2,25718.2,25965.4,386.0,+64.2,YES,105,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+27,2025-12-02,FY25-26,5,25843.0,26325.8,25843.0,26057.0,482.8,+214.0,YES,105,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+28,2026-01-06,FY25-26,5,25971.0,26373.2,25969.0,26174.7,404.2,+203.6,YES,103,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+29,2026-02-17,FY25-26,5,25997.5,26009.4,25372.7,25716.0,636.7,-281.5,YES,100,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+30,2026-04-13,FY26-27 (Apr-Dec),4,23855.2,24074.0,23555.6,23818.9,518.5,-36.2,YES,80,2,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+31,2026-06-16,FY26-27 (Apr-Dec),5,23234.0,24011.4,23072.0,23995.0,939.4,+761.0,YES,100,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
+32,2026-07-14,FY26-27 (Apr-Dec),5,24259.5,24300.0,23805.2,24035.2,494.8,-224.4,YES,98,1,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+33,2026-08-18,FY26-27 (Apr-Dec),5,24472.5,24473.3,24154.9,24154.9,318.4,-317.5,YES,103,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+34,2026-08-25,FY26-27 (Apr-Dec),5,24152.0,24334.5,24025.7,24334.5,308.9,+182.5,YES,101,2,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"
+35,2026-10-06,FY26-27 (Apr-Dec),4,22665.0,22809.3,22217.3,22776.1,592.0,+111.1,YES,83,0,F. High-Volatility Event Candle (>220pt stop) or Wide Box (>1.5xATR),DO NOT TRADE — Event volatility
+36,2026-10-13,FY26-27 (Apr-Dec),5,22690.5,22722.0,22179.9,22722.0,542.0,+31.5,YES,100,0,D. DTE 6-7 Early Trigger Only — One-Way Runaway Without DTE 1-5 Pullback,DISCIPLINED SKIP — Trend ran without DTE 1-5 pullback
+37,2026-10-19,FY26-27 (Apr-Dec),4,22715.8,23175.2,22559.0,22889.0,616.3,+173.2,YES,80,5,A2. Option IV Spike Veto (Sold Strike > 1.03 x Option SMA50),DO NOT TRADE — IV expanding against sellers
+38,2026-12-22,FY26-27 (Apr-Dec),2,25731.5,25761.2,25247.8,25446.3,513.3,-285.2,YES,36,1,A1. E1 Bull-Stack Veto (Option HMA50 > HMA130 >= SMA50 Rising),"DO NOT TRADE — Option pulling back to bullish support, not decaying"

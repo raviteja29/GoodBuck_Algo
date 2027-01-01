@@ -43,6 +43,7 @@ export const PA_SETUP_CATALOGUE = Object.freeze([
   { key: 'bos-breakout', name: 'Compression Swing / PDH-PDL BOS Breakout', side: 'both' },
   { key: 'liquidity-sweep', name: 'Wyckoff Horizontal Liquidity Sweep & Reclaim', side: 'both' },
   { key: 'dual-opt-sma50', name: 'Dual-ATM Option SMA 50 Resistance/Support Mirror', side: 'both' },
+  { key: 'opt-long-sl-break', name: 'Sold-Option Long Stretch-Low SL Breakdown (Dual Mirror)', side: 'both' },
   { key: 'chop-condor', name: 'Dual-Theta-Chop Hedged Iron Condor', side: 'neutral' },
 ]);
 
@@ -316,6 +317,119 @@ export function matchesDualOptionSma50Mirror({
   };
 }
 
+/**
+ * Family 5 (Option A Lock — V3): Sold-Option Long Stretch-Low SL Breakdown ('opt-long-sl-break'):
+ *  1) Sold 50-OTM Option formed a true non-exhausted Long Support setup earlier on its 15m chart:
+ *     - Option HMA 50 crossed above Option HMA 130 (anchoring Long SL = lowest low of the previous stretch).
+ *     - Option price separated cleanly above HMA 50 (> 1.03 x HMA 50), then pulled back to touch rising
+ *       HMA 50 (low <= 1.015 x HMA 50 && low <= prev.low && close >= HMA 50) above 1.06 x Long SL.
+ *  2) On `soldIndex`, Sold Option breaks & closes right below that Long Stretch-Low SL
+ *     (close < Long SL && prev.close >= Long SL, close >= 22).
+ *  3) Confirmed by GIFT NIFTY aligned with GIFT HMA 50 AND Opposite ATM Option holding >= 0.96 x Option SMA 50.
+ */
+export function matchesSoldOptionLongStretchSlBreak({
+  soldOptionBars,
+  oppositeOptionBars,
+  soldIndex = soldOptionBars?.length - 1,
+  oppositeIndex = oppositeOptionBars?.length - 1,
+  giftAlignedWithHma50 = true,
+}) {
+  if (
+    !Array.isArray(soldOptionBars) || !Array.isArray(oppositeOptionBars)
+    || soldIndex < 5 || soldIndex >= soldOptionBars.length
+    || oppositeIndex < 2 || oppositeIndex >= oppositeOptionBars.length
+  ) {
+    return { ok: false, reason: 'insufficient-option-bars' };
+  }
+  if (!giftAlignedWithHma50) {
+    return { ok: false, reason: 'gift-not-aligned-with-hma50' };
+  }
+
+  const sh50 = computeTrendSeries(soldOptionBars, 'hma', 50);
+  const sh130 = computeTrendSeries(soldOptionBars, 'hma', 130);
+  const bs50 = computeTrendSeries(oppositeOptionBars, 'sma', 50);
+
+  let lastCross = 0;
+  let pending = null;
+  let activeSup = null;
+  let justBrokeOnTarget = false;
+
+  for (let i = 1; i <= soldIndex; i += 1) {
+    const ci = Number(soldOptionBars[i]?.close);
+    const prevCi = Number(soldOptionBars[i - 1]?.close);
+    const li = Number(soldOptionBars[i]?.low ?? ci);
+    const prevLi = Number(soldOptionBars[i - 1]?.low ?? prevCi);
+
+    let brokeThisBar = false;
+    if (activeSup && !activeSup.broken) {
+      if (Number.isFinite(ci) && Number.isFinite(prevCi) && ci < activeSup.sl && prevCi >= activeSup.sl) {
+        activeSup = { ...activeSup, broken: true, breakIndex: i };
+        brokeThisBar = true;
+      }
+    }
+    if (i === soldIndex) {
+      justBrokeOnTarget = brokeThisBar;
+    }
+
+    if ([sh50[i], sh50[i - 1], sh130[i], sh130[i - 1]].every(Number.isFinite)) {
+      if (pending && !pending.dead && pending.touch == null) {
+        if (li <= pending.sl) {
+          pending.dead = true;
+          pending = null;
+        } else {
+          const lv = sh50[i];
+          if (prevCi > sh50[i - 1] * 1.03) pending.separated = true;
+          const sloping = i >= 2 && Number.isFinite(sh50[i - 2]) && sh50[i - 1] > sh50[i - 2];
+          if (sloping && pending.separated) {
+            if (li <= lv * 1.015 && li <= prevLi && ci >= lv && lv > pending.sl * 1.06) {
+              activeSup = { level: round2(lv), sl: round2(pending.sl), broken: false, touchIndex: i };
+              pending = null;
+            }
+          }
+        }
+      }
+
+      const bearCross = sh50[i - 1] >= sh130[i - 1] && sh50[i] < sh130[i];
+      const bullCross = !bearCross && sh50[i - 1] <= sh130[i - 1] && sh50[i] > sh130[i];
+      if (bearCross || bullCross) {
+        if (bullCross) {
+          const wStart = Math.max(lastCross, 0);
+          let minLo = Infinity;
+          for (let k = wStart; k <= i; k += 1) {
+            const lk = Number(soldOptionBars[k]?.low ?? soldOptionBars[k]?.close);
+            if (Number.isFinite(lk)) minLo = Math.min(minLo, lk);
+          }
+          if (Number.isFinite(minLo)) {
+            pending = { crossIndex: i, sl: minLo, touch: null, dead: false, separated: false };
+          }
+        } else {
+          pending = null;
+        }
+        lastCross = i;
+      }
+    }
+  }
+
+  const soldClose = Number(soldOptionBars[soldIndex]?.close);
+  if (!justBrokeOnTarget || !activeSup || !Number.isFinite(soldClose) || soldClose < 22) {
+    return { ok: false, reason: 'long-stretch-sl-break-not-triggered' };
+  }
+
+  const oppClose = Number(oppositeOptionBars[oppositeIndex]?.close);
+  const oppSma = bs50[oppositeIndex];
+  if (!Number.isFinite(oppClose) || !Number.isFinite(oppSma) || oppClose < oppSma * 0.96) {
+    return { ok: false, reason: 'opposite-sma50-support-not-met' };
+  }
+
+  return {
+    ok: true,
+    reason: 'sold-long-stretch-sl-break-confirmed',
+    supportLevel: activeSup.level,
+    stretchSl: activeSup.sl,
+    oppositeSma50: round2(oppSma),
+  };
+}
+
 /** Build zero-lookahead GIFT NSE-session PDH/PDL and Weekly Expiry H/M/L maps. */
 function buildHorizontalContext(bars) {
   if (!bars.length) return { pdhPdlForDay: () => null, weeklyForDay: () => null };
@@ -528,7 +642,7 @@ export function runPriceActionHma({ candles, from, to, config }) {
   const { confirmedHighAt, confirmedLowAt } = computeFractalSwings(bars, config.fractalBars || 3);
   const { pdhPdlForDay, weeklyForDay } = buildHorizontalContext(bars);
 
-  const enabledSetups = new Set(config.paSetups || ['trend-pullback', 'bos-breakout', 'liquidity-sweep', 'dual-opt-sma50']);
+  const enabledSetups = new Set(config.paSetups || ['trend-pullback', 'bos-breakout', 'liquidity-sweep', 'dual-opt-sma50', 'opt-long-sl-break']);
   const pillars = {
     chopFilter: config.pillars?.chopFilter !== false,
     knifeVeto: config.pillars?.knifeVeto !== false,
