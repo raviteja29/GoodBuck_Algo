@@ -9,7 +9,7 @@ import { DEFAULT_CROSS_CONFIG, normalizeConfig } from './strategy/config.js';
 import { runCrossPullback } from './strategy/rules/crossPullback.js';
 import { getCandles, todayIST } from './candles.js';
 import { computeHMASeries, computeSMASeries } from './strategy/indicators.js';
-import { similarWeeks, similarOptionWeeks } from './similarity.js';
+import { similarWeeks, similarOptionWeeks, progressiveExpiryFunnel } from './similarity.js';
 import { getCachedOptionStore, istToTs } from './optionStore.js';
 import { nextDayResult } from './nextDay.js';
 
@@ -270,6 +270,14 @@ export function optionsRouter(db, { verifyToken, nextDayRun, dbPath, archiveDb =
     }
     const options = similarOptionWeeks(db, { from, to, archiveDb });
     res.json({ gift, options });
+  });
+
+  r.get('/funnel', (req, res) => {
+    const expiry = typeof req.query.expiry === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.expiry)
+      ? req.query.expiry
+      : null;
+    const stage = req.query.stage !== undefined && req.query.stage !== '' ? Number(req.query.stage) : null;
+    res.json(progressiveExpiryFunnel(db, { expiry, stage, archiveDb }));
   });
 
   // Predict next day (similar week × rolling day) + its 3-year backtest; computed in the background, cached per day.

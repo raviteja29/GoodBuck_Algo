@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../index.js';
-import { lastWeekWindow, rangeWindow, dayProfiles, stretchOf, scoreWeek, similarWeeks, similarOptionWeeks, optionSimilarityStatus, ensureIndexHistory } from '../../similarity.js';
+import { lastWeekWindow, rangeWindow, dayProfiles, stretchOf, scoreWeek, similarWeeks, similarOptionWeeks, progressiveExpiryFunnel, optionSimilarityStatus, ensureIndexHistory } from '../../similarity.js';
 
 const IST = (y, m, d, hh, mm) => Date.UTC(y, m - 1, d, hh, mm) - 330 * 60000;
 
@@ -222,4 +222,21 @@ test('similarOptionWeeks matches strike-agnostic 50-OTM CE/PE option structures 
   assert.equal(res.peMatches[0].strike, 21950);
   assert.ok(res.currentCeSeries.length >= 30 && res.ceMatches[0].series.length >= 30);
   assert.ok(res.ceMatches[0].series.some((pt) => pt[2] != null && pt[4] != null), 'series carries HMA 50 & SMA 50');
+
+  // Progressive Expiry Funnel: Stage 0 (pre-week) -> Stage 2 (2 days completed, 3 remaining -> forward cone!)
+  const f0 = progressiveExpiryFunnel(db, { expiry: '2026-11-24', stage: 0, now });
+  assert.equal(f0.status, 'ok');
+  assert.equal(f0.activeStage, 0);
+  assert.ok(f0.stages.length >= 5);
+  assert.ok(f0.ceSurvivors.length > 0 && f0.peSurvivors.length > 0);
+
+  const f2 = progressiveExpiryFunnel(db, { expiry: '2026-11-24', stage: 2, now });
+  assert.equal(f2.status, 'ok');
+  assert.equal(f2.activeStage, 2);
+  assert.equal(f2.completedDays.length, 2);
+  assert.ok(f2.remainingDays.length >= 2);
+  assert.ok(f2.ceCone.length > 3 && f2.peCone.length > 3, 'projects forward rupee cones across remaining days');
+  // Cycle 3 (ATM 22000) shares the identical live option trajectory, so it survives into top survivors!
+  assert.ok(f2.peSurvivors.some((s) => s.atm === 22000), 'strike-agnostic twin survives progressive intersection');
+  assert.ok(f2.verdict && f2.verdict.bullPut.total > 0);
 });

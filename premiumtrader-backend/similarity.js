@@ -319,7 +319,8 @@ function loadIndexContext(db, archiveDb, endMs, nowMs, cfg) {
   const spotOpenByDay = new Map();
   const nseDaySet = new Set();
 
-  // 1) Load NIFTY 50 Spot (256265) 15m morning opens + active NSE dates
+  // 1) Load NIFTY 50 Spot (256265) 15m morning opens + session closes + active NSE dates
+  const spotCloseByDay = new Map();
   for (const d of dbs) {
     try {
       const rows = d.prepare(
@@ -334,6 +335,7 @@ function loadIndexContext(db, archiveDb, endMs, nowMs, cfg) {
         if (!isWeekday(day) || hm < '09:15' || hm > '15:29') continue;
         nseDaySet.add(day);
         if (!spotOpenByDay.has(day)) spotOpenByDay.set(day, Number(r.open ?? r.close));
+        spotCloseByDay.set(day, Number(r.close ?? r.open));
       }
     } catch { /* ignore */ }
   }
@@ -361,6 +363,7 @@ function loadIndexContext(db, archiveDb, endMs, nowMs, cfg) {
     if (!isWeekday(day) || hm < '09:15' || hm > '15:15') continue;
     if (!hasSpot) nseDaySet.add(day);
     if (!spotOpenByDay.has(day)) spotOpenByDay.set(day, b.open);
+    if (!spotCloseByDay.has(day)) spotCloseByDay.set(day, b.close);
   }
 
   // Build GIFT dayProfile lookup by YYYY-MM-DD for joint GIFT + Dual-Option scoring
@@ -375,7 +378,7 @@ function loadIndexContext(db, archiveDb, endMs, nowMs, cfg) {
     profs.forEach((p, idx) => giftDayMap.set(p.day, { profile: p, idx, all: profs }));
   }
 
-  return { spotOpenByDay, nseDaySet, giftDayMap };
+  return { spotOpenByDay, spotCloseByDay, nseDaySet, giftDayMap };
 }
 
 function cleanOptionSym(sym) {
@@ -849,5 +852,673 @@ export function similarOptionWeeks(db, { now = Date.now(), from = null, to = nul
     matches: topMatches,
   };
   optCache = { key: cacheKey, value };
+  return value;
+}
+
+const STAGE_WEIGHTS = [
+  { wPrior: 1.00, wLive: 0.00 }, // Stage 0: Pre-week (100% prior week W-1)
+  { wPrior: 0.35, wLive: 0.65 }, // Stage 1: Day 1 done
+  { wPrior: 0.25, wLive: 0.75 }, // Stage 2: Day 2 done
+  { wPrior: 0.15, wLive: 0.85 }, // Stage 3: Day 3 done
+  { wPrior: 0.10, wLive: 0.90 }, // Stage 4+: Day 4 / Expiry
+];
+
+function weekdaysAfterUpTo(afterDay, upToDay) {
+  const out = [];
+  for (let t = Date.parse(`${afterDay}T00:00:00Z`) + DAY_MS, end = Date.parse(`${upToDay}T00:00:00Z`); t <= end; t += DAY_MS) {
+    const dow = new Date(t).getUTCDay();
+    if (dow >= 1 && dow <= 5) out.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return out;
+}
+
+function medianOf(nums) {
+  if (!nums.length) return null;
+  const s = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : round1(0.5 * (s[mid - 1] + s[mid]));
+}
+
+function buildForwardCone({ curSeries, activeStage, fullDaysCount, survivors, type }) {
+  const remDays = fullDaysCount - activeStage;
+  if (remDays <= 0 || !survivors.length) return [];
+  const lastPt = curSeries?.length ? curSeries.at(-1) : null;
+  const anchorSlot = lastPt ? lastPt[0] : 0;
+  const anchorRs = lastPt ? Math.max(2, lastPt[1]) : null;
+  if (!Number.isFinite(anchorRs)) return [];
+
+  // Sample 6 points per remaining day so the cone is smooth and lightweight
+  const stepsPerDay = 6;
+  const totalSteps = remDays * stepsPerDay;
+  const paths = [];
+
+  for (const sv of survivors) {
+    const fullSeries = type === 'CE' ? sv.fullCeSeries : sv.fullPeSeries;
+    const hTotalDays = sv.cycle.days.length;
+    if (!fullSeries?.length || hTotalDays <= activeStage) continue;
+    const splitSlot = activeStage * OPT_SLOTS_PER_DAY;
+    // Find historical price at Stage boundary (end of Day activeStage, or first bar if Stage 0)
+    let baseRs = null;
+    if (activeStage === 0) {
+      baseRs = fullSeries[0][1];
+    } else {
+      for (let i = fullSeries.length - 1; i >= 0; i -= 1) {
+        if (fullSeries[i][0] < splitSlot) { baseRs = fullSeries[i][1]; break; }
+      }
+      if (baseRs == null) baseRs = fullSeries[0][1];
+    }
+    if (!Number.isFinite(baseRs) || baseRs < 1.5) continue;
+
+    const remPts = fullSeries.filter((p) => p[0] >= splitSlot);
+    if (remPts.length < 2) continue;
+    const hRemSpan = Math.max(1, (hTotalDays * OPT_SLOTS_PER_DAY - 1) - splitSlot);
+    const projected = [];
+    for (let st = 1; st <= totalSteps; st += 1) {
+      const frac = st / totalSteps;
+      const targetHSlot = splitSlot + frac * hRemSpan;
+      // Nearest point in remPts
+      let best = remPts[0];
+      for (const p of remPts) {
+        if (Math.abs(p[0] - targetHSlot) <= Math.abs(best[0] - targetHSlot)) best = p;
+      }
+      const ratio = Math.min(3.2, Math.max(0.005, best[1] / baseRs));
+      projected.push(round1(Math.max(0.1, anchorRs * ratio)));
+    }
+    paths.push(projected);
+  }
+
+  if (!paths.length) return [];
+  const cone = [[anchorSlot, round1(anchorRs), round1(anchorRs), round1(anchorRs)]];
+  const startPlotSlot = activeStage * OPT_SLOTS_PER_DAY;
+  const plotSpan = fullDaysCount * OPT_SLOTS_PER_DAY - 1 - startPlotSlot;
+
+  for (let st = 1; st <= totalSteps; st += 1) {
+    const col = paths.map((p) => p[st - 1]).filter(Number.isFinite).sort((a, b) => a - b);
+    if (!col.length) continue;
+    const slot = Math.round((startPlotSlot + (st / totalSteps) * plotSpan) * 10) / 10;
+    const med = medianOf(col);
+    const lo = col[Math.floor((col.length - 1) * 0.2)];
+    const hi = col[Math.ceil((col.length - 1) * 0.8)];
+    cone.push([slot, round1(med), round1(lo), round1(hi)]);
+  }
+  return cone;
+}
+
+let funnelCache = { key: null, value: null };
+const priorPoolCache = new Map();
+
+/**
+ * Progressive Expiry Analog Funnel & Forward Projection Cone:
+ * Starts from the Prior Completed Expiry Week (`Stage 0`) and intersects / refines
+ * surviving historical twins day-by-day (`Day 1 -> Day 2 -> Day 3 -> Expiry`) across
+ * `50-OTM CE`, `50-OTM PE`, and `GIFT NIFTY` `HMA 50 / HMA 130 / SMA 50` ribbons.
+ */
+export function progressiveExpiryFunnel(db, { expiry = null, stage = null, now = Date.now(), cfg = SIMILARITY, archiveDb = null } = {}) {
+  const st = optionSimilarityStatus(db, cfg, { archiveDb });
+  if (st.status === 'collecting') return { ...st, matches: [] };
+
+  const store = getCachedOptionStore(db, { archiveDb });
+  const { spotOpenByDay, spotCloseByDay, nseDaySet, giftDayMap } = loadIndexContext(db, archiveDb, now + DAY_MS, now, cfg);
+
+  if (!nseDaySet.size) {
+    for (const exp of store.expiries) {
+      const strikes = store.strikesForExpiry(exp);
+      if (!strikes.length) continue;
+      const midStrike = strikes[Math.floor(strikes.length / 2)];
+      const sample = store.getStrict15mContract(exp, midStrike, 'CE') || store.getStrict15mContract(exp, midStrike, 'PE');
+      if (!sample) continue;
+      for (const ist of sample.ist) {
+        const day = ist.slice(0, 10);
+        if (isWeekday(day)) nseDaySet.add(day);
+      }
+    }
+  }
+
+  // An NSE session is complete once 15:30 IST on that weekday has passed
+  const completeNseDays = [...nseDaySet]
+    .filter((d) => Date.parse(`${d}T15:30:00+05:30`) <= now)
+    .sort();
+  if (!completeNseDays.length) return { ...st, status: 'no-data', matches: [] };
+  const lastCompleteDay = completeNseDays.at(-1);
+
+  const expList = store.weeklyExpiries?.length ? store.weeklyExpiries : store.expiries;
+  const cycles = [];
+  for (let i = 0; i < expList.length; i += 1) {
+    const exp = expList[i];
+    const prevExp = i > 0 ? expList[i - 1] : addDaysYmd(exp, -7);
+    const floorDay = addDaysYmd(exp, -10);
+    const days = completeNseDays.filter((d) => d > prevExp && d <= exp && d >= floorDay);
+    // Include upcoming active expiry even if 0 days completed yet (for Stage 0 Pre-Week right after prior expiry!)
+    const isNextUpcoming = days.length === 0 && prevExp <= lastCompleteDay && exp > lastCompleteDay && i > 0;
+    if (days.length || isNextUpcoming) {
+      cycles.push({ idx: cycles.length, exp, prevExp, days });
+    }
+  }
+  if (cycles.length < 6) return { ...st, status: 'too-early', matches: [] };
+
+  // Pick target expiry: explicit query -> active upcoming expiry (>= lastCompleteDay) -> latest cycle
+  let targetIdx = expiry ? cycles.findIndex((c) => c.exp === expiry) : -1;
+  if (targetIdx < 0) {
+    targetIdx = cycles.findIndex((c) => c.exp >= lastCompleteDay);
+    if (targetIdx < 0) targetIdx = cycles.length - 1;
+  }
+  if (targetIdx < 1) targetIdx = 1; // need a prior cycle for Stage 0
+
+  const targetCycle = cycles[targetIdx];
+  const priorCycle = cycles[targetIdx - 1];
+  const completedCount = targetCycle.days.length;
+  const activeStage = stage != null && Number.isFinite(Number(stage))
+    ? Math.max(0, Math.min(completedCount, Math.trunc(Number(stage))))
+    : completedCount;
+
+  const cacheKey = `${store.contractCount}:${lastCompleteDay}:${targetCycle.exp}:${activeStage}`;
+  if (funnelCache.key === cacheKey) return funnelCache.value;
+
+  const upcomingDays = weekdaysAfterUpTo(
+    activeStage > 0 ? targetCycle.days[activeStage - 1] : targetCycle.prevExp,
+    targetCycle.exp,
+  );
+  const visibleCompletedDays = targetCycle.days.slice(0, activeStage);
+  // Full cycle day list for X-axis: completed up to activeStage + remaining days to expiry
+  const futureFromActive = targetCycle.days.slice(activeStage);
+  const remainingCalendar = futureFromActive.length
+    ? [...new Set([...futureFromActive, ...weekdaysAfterUpTo(targetCycle.days.at(-1), targetCycle.exp)])].sort()
+    : upcomingDays;
+  const fullDays = [...visibleCompletedDays, ...remainingCalendar];
+
+  // Build clickable stage timeline (Stage 0 .. Expiry)
+  const allKnownCycleDays = [...targetCycle.days, ...weekdaysAfterUpTo(targetCycle.days.at(-1) || targetCycle.prevExp, targetCycle.exp)];
+  const stages = [
+    {
+      stage: 0,
+      label: 'Stage 0 · Pre-Week',
+      day: priorCycle.exp,
+      unlocked: true,
+      active: activeStage === 0,
+      weightsLabel: '100% Prior Week',
+    },
+    ...allKnownCycleDays.map((d, idx) => {
+      const sNum = idx + 1;
+      const w = STAGE_WEIGHTS[Math.min(STAGE_WEIGHTS.length - 1, sNum)];
+      const isExp = d === targetCycle.exp;
+      return {
+        stage: sNum,
+        label: isExp ? `Expiry · ${d.slice(5)}` : `Day ${sNum} · ${d.slice(5)}`,
+        day: d,
+        unlocked: sNum <= completedCount,
+        active: activeStage === sNum,
+        isExpiry: isExp,
+        weightsLabel: `${Math.round(w.wPrior * 100)}% Prior · ${Math.round(w.wLive * 100)}% Live`,
+      };
+    }),
+  ];
+
+  const resolveStretch = (cycle, sliceDays) => {
+    if (!sliceDays.length) return null;
+    const d0 = sliceDays[0];
+    let spot0 = spotOpenByDay.get(d0);
+    if (!Number.isFinite(spot0)) {
+      const strikes = store.strikesForExpiry(cycle.exp);
+      spot0 = strikes.length ? strikes[Math.floor(strikes.length / 2)] : null;
+    }
+    if (!Number.isFinite(spot0)) return null;
+    const atm = Math.round(spot0 / 50) * 50;
+    const { ce, pe, ceStrike, peStrike } = resolve50OtmPair(store, cycle.exp, atm);
+    const ceStretch = buildOptionStretch(ce, sliceDays);
+    const peStretch = buildOptionStretch(pe, sliceDays);
+    const minFilled = Math.max(5, sliceDays.length * 5);
+    if (!ceStretch || !peStretch || ceStretch.filled < minFilled || peStretch.filled < minFilled) return null;
+    const expEndIst = `${cycle.exp} 15:15`;
+    const ceExpClose = ce ? store.barAt(ce, expEndIst, true)?.c : null;
+    const peExpClose = pe ? store.barAt(pe, expEndIst, true)?.c : null;
+    return {
+      atm,
+      spot0: round1(spot0),
+      ceContract: ce,
+      peContract: pe,
+      ceStrike,
+      peStrike,
+      ceExpClose: Number.isFinite(ceExpClose) ? round1(ceExpClose) : null,
+      peExpClose: Number.isFinite(peExpClose) ? round1(peExpClose) : null,
+      ce: ceStretch,
+      pe: peStretch,
+      gift: giftStretchForDays(giftDayMap, sliceDays, cfg),
+    };
+  };
+
+  // 1) Build Prior Week (W-1) baseline stretch (last up to 4 trading days of priorCycle)
+  const pLen = Math.min(4, priorCycle.days.length);
+  const curPriorDays = priorCycle.days.slice(-pLen);
+  const curPrior = resolveStretch(priorCycle, curPriorDays);
+  if (!curPrior) return { ...st, status: 'too-early', expiry: targetCycle.exp, matches: [] };
+
+  // 2) Build Live Current Week stretch (Days 1..activeStage) if activeStage >= 1
+  const curLive = activeStage >= 1 ? resolveStretch(targetCycle, visibleCompletedDays) : null;
+  if (activeStage >= 1 && !curLive) {
+    return { ...st, status: 'too-early', expiry: targetCycle.exp, matches: [] };
+  }
+
+  // Current week metadata (even at Stage 0, resolve targetCycle's 50-OTM strikes from prior week's closing spot!)
+  const stage0Spot = spotCloseByDay.get(priorCycle.days.at(-1)) ?? curPrior.spot0;
+  const stage0Atm = Math.round(stage0Spot / 50) * 50;
+  const stage0Pair = activeStage === 0 ? resolve50OtmPair(store, targetCycle.exp, stage0Atm) : null;
+  const stage0CeBar = stage0Pair?.ce ? store.barAt(stage0Pair.ce, `${priorCycle.days.at(-1)} 15:15`, true) : null;
+  const stage0PeBar = stage0Pair?.pe ? store.barAt(stage0Pair.pe, `${priorCycle.days.at(-1)} 15:15`, true) : null;
+
+  const activeAtm = curLive ? curLive.atm : stage0Atm;
+  const activeCeStrike = curLive ? curLive.ceStrike : (stage0Pair?.ceStrike ?? stage0Atm + 50);
+  const activePeStrike = curLive ? curLive.peStrike : (stage0Pair?.peStrike ?? stage0Atm - 50);
+  const activeCeSym = curLive ? curLive.ce.symbol : cleanOptionSym(stage0Pair?.ce?.sym || `NIFTY_${targetCycle.exp}_${activeCeStrike}CE`);
+  const activePeSym = curLive ? curLive.pe.symbol : cleanOptionSym(stage0Pair?.pe?.sym || `NIFTY_${targetCycle.exp}_${activePeStrike}PE`);
+
+  const priorOptCfg = {
+    ...cfg,
+    rmseScale: cfg.optionRmseScale ?? 28,
+    hmaScale: cfg.optionHmaScale ?? 12,
+    weights: cfg.optionWeights ?? SIMILARITY.optionWeights,
+    minBuckets: Math.max(6, pLen * 5),
+  };
+  const priorFallbackCfg = { ...priorOptCfg, weights: { shape: 0.6, size: 0.4 } };
+  const priorGiftCfg = { ...cfg, minBuckets: Math.max(6, pLen * Math.min(6, cfg.minHoursPerDay)) };
+  const upToPriorOpt = pLen * OPT_SLOTS_PER_DAY - 1;
+  const upToPriorGift = pLen * ((24 * 60) / cfg.bucketMin) - 1;
+
+  // Score (or reuse cached) strictly-earlier historical cycle pairs (hPrev = cycles[j-1], hCur = cycles[j])
+  const poolKey = `${store.contractCount}:${targetCycle.exp}:${pLen}`;
+  let candidates = priorPoolCache.get(poolKey);
+  if (!candidates) {
+    candidates = [];
+    for (let j = 1; j < targetIdx; j += 1) {
+      const hCur = cycles[j];
+      const hPrev = cycles[j - 1];
+      // Strict zero-lookahead: historical expiry must be strictly before priorCycle began
+      if (hCur.exp >= priorCycle.days[0]) continue;
+      if (hPrev.days.length < pLen || hCur.days.length < 3) continue;
+
+      const hPriorDays = hPrev.days.slice(-pLen);
+      const hPrior = resolveStretch(hPrev, hPriorDays);
+      if (!hPrior) continue;
+
+      const pCe = scoreWeek(curPrior.ce, hPrior.ce, upToPriorOpt, priorOptCfg)
+        || scoreWeek(curPrior.ce, hPrior.ce, upToPriorOpt, priorFallbackCfg);
+      const pPe = scoreWeek(curPrior.pe, hPrior.pe, upToPriorOpt, priorOptCfg)
+        || scoreWeek(curPrior.pe, hPrior.pe, upToPriorOpt, priorFallbackCfg);
+      if (!pCe && !pPe) continue;
+      const pGift = curPrior.gift && hPrior.gift ? scoreWeek(curPrior.gift, hPrior.gift, upToPriorGift, priorGiftCfg) : null;
+      const pOptAvg = pCe && pPe ? 0.5 * (pCe.score + pPe.score) : (pCe?.score ?? pPe?.score ?? 0);
+      const priorScore = Math.round(pGift ? 0.40 * pGift.score + 0.60 * pOptAvg : pOptAvg);
+
+      candidates.push({ j, cycle: hCur, prevCycle: hPrev, priorScore });
+    }
+    candidates.sort((a, b) => b.priorScore - a.priorScore);
+    const pSize = Math.min(25, Math.max(8, Math.round(candidates.length * 0.35)));
+    candidates.forEach((c, idx) => {
+      c.stage0Rank = idx + 1;
+      c.inStage0Pool = idx < pSize;
+    });
+    if (priorPoolCache.size >= 16) priorPoolCache.delete(priorPoolCache.keys().next().value);
+    priorPoolCache.set(poolKey, candidates);
+  }
+  const usableCandidates = candidates.filter((c) => c.cycle.days.length >= Math.max(3, activeStage));
+  if (!usableCandidates.length) return { ...st, status: 'too-early', expiry: targetCycle.exp, matches: [] };
+  const poolSize = Math.min(25, Math.max(8, Math.round(candidates.length * 0.35)));
+
+  // Helper to evaluate candidates at any stage `s` (0 .. activeStage)
+  const evaluateAtStage = (s) => {
+    const w = STAGE_WEIGHTS[Math.min(STAGE_WEIGHTS.length - 1, s)];
+    if (s === 0) {
+      return usableCandidates.map((c) => {
+        const fullBuilt = resolveStretch(c.cycle, c.cycle.days);
+        if (!fullBuilt) return null;
+        return {
+          ...c,
+          built: fullBuilt,
+          sliceDays: c.cycle.days,
+          fullCeSeries: fullBuilt.ce.series,
+          fullPeSeries: fullBuilt.pe.series,
+          liveCeScore: null,
+          livePeScore: null,
+          liveGiftScore: null,
+          liveJointScore: null,
+          ceParts: null,
+          peParts: null,
+          isIntersection: c.inStage0Pool,
+          funnelScore: c.priorScore,
+          ceFunnelScore: c.priorScore,
+          peFunnelScore: c.priorScore,
+          effectiveRankScore: c.priorScore + (c.inStage0Pool ? 5 : 0),
+        };
+      }).filter(Boolean).sort((a, b) => b.effectiveRankScore - a.effectiveRankScore);
+    }
+
+    const sDays = targetCycle.days.slice(0, s);
+    const sCur = s === activeStage ? curLive : resolveStretch(targetCycle, sDays);
+    if (!sCur) return [];
+    const sEndsOnExp = sDays.at(-1) === targetCycle.exp;
+    const sOptCfg = {
+      ...cfg,
+      rmseScale: cfg.optionRmseScale ?? 28,
+      hmaScale: cfg.optionHmaScale ?? 12,
+      weights: cfg.optionWeights ?? SIMILARITY.optionWeights,
+      minBuckets: Math.max(5, s * 5),
+    };
+    const sFallbackCfg = { ...sOptCfg, weights: { shape: 0.6, size: 0.4 } };
+    const sGiftCfg = { ...cfg, minBuckets: Math.max(5, s * Math.min(6, cfg.minHoursPerDay)) };
+    const upToSOpt = s * OPT_SLOTS_PER_DAY - 1;
+    const upToSGift = s * ((24 * 60) / cfg.bucketMin) - 1;
+
+    const evalPass = (allowFallback) => {
+      const list = [];
+      for (const c of usableCandidates) {
+        if (c.cycle.days.length < s) continue;
+        const hSlice = sEndsOnExp ? c.cycle.days.slice(-s) : c.cycle.days.slice(0, s);
+        const hBuilt = resolveStretch(c.cycle, hSlice);
+        if (!hBuilt) continue;
+        const ceSc = scoreWeek(sCur.ce, hBuilt.ce, upToSOpt, sOptCfg)
+          || (allowFallback ? scoreWeek(sCur.ce, hBuilt.ce, upToSOpt, sFallbackCfg) : null);
+        const peSc = scoreWeek(sCur.pe, hBuilt.pe, upToSOpt, sOptCfg)
+          || (allowFallback ? scoreWeek(sCur.pe, hBuilt.pe, upToSOpt, sFallbackCfg) : null);
+        if (!ceSc || !peSc) continue;
+        const giftSc = sCur.gift && hBuilt.gift ? scoreWeek(sCur.gift, hBuilt.gift, upToSGift, sGiftCfg) : null;
+        const liveJoint = giftSc
+          ? Math.round(0.38 * ceSc.score + 0.38 * peSc.score + 0.24 * giftSc.score)
+          : Math.round(0.50 * ceSc.score + 0.50 * peSc.score);
+        const ceLiveMix = giftSc ? 0.80 * ceSc.score + 0.20 * giftSc.score : ceSc.score;
+        const peLiveMix = giftSc ? 0.80 * peSc.score + 0.20 * giftSc.score : peSc.score;
+
+        const funnelScore = Math.round(w.wPrior * c.priorScore + w.wLive * liveJoint);
+        const ceFunnelScore = Math.round(w.wPrior * c.priorScore + w.wLive * ceLiveMix);
+        const peFunnelScore = Math.round(w.wPrior * c.priorScore + w.wLive * peLiveMix);
+        const isIntersection = c.inStage0Pool && liveJoint >= 40;
+
+        const fullCe = s === activeStage ? buildOptionStretch(hBuilt.ceContract, c.cycle.days) : null;
+        const fullPe = s === activeStage ? buildOptionStretch(hBuilt.peContract, c.cycle.days) : null;
+
+        list.push({
+          ...c,
+          built: hBuilt,
+          sliceDays: hSlice,
+          fullCeSeries: fullCe?.series || hBuilt.ce.series,
+          fullPeSeries: fullPe?.series || hBuilt.pe.series,
+          liveCeScore: ceSc.score,
+          livePeScore: peSc.score,
+          liveGiftScore: giftSc ? giftSc.score : null,
+          liveJointScore: liveJoint,
+          ceParts: ceSc.parts,
+          peParts: peSc.parts,
+          isIntersection,
+          funnelScore,
+          ceFunnelScore,
+          peFunnelScore,
+          // Intersection bonus (+6) keeps genuine PriorWk ∩ LiveWk survivors ahead unless a non-pool twin fits >6 pts better
+          effectiveRankScore: funnelScore + (isIntersection ? 6 : 0),
+        });
+      }
+      return list;
+    };
+
+    let out = evalPass(false);
+    if (out.length < 5) out = evalPass(true);
+    return out.sort((a, b) => b.effectiveRankScore - a.effectiveRankScore);
+  };
+
+  const rankedNow = evaluateAtStage(activeStage);
+  if (!rankedNow.length) return { ...st, status: 'too-early', expiry: targetCycle.exp, matches: [] };
+
+  // Track which top-5 twins from previous stage survived vs dropped out on this stage!
+  const prevTopMap = new Map();
+  if (activeStage >= 1) {
+    const prevRanked = evaluateAtStage(activeStage - 1).slice(0, 5);
+    prevRanked.forEach((p, i) => prevTopMap.set(p.cycle.exp, { rank: i + 1, score: p.funnelScore }));
+  }
+
+  const top5Joint = rankedNow.slice(0, 5);
+  const top5Set = new Set(top5Joint.map((x) => x.cycle.exp));
+  const nowByExp = new Map(rankedNow.map((x) => [x.cycle.exp, x]));
+
+  const droppedTwins = [];
+  for (const [pExp, pInfo] of prevTopMap.entries()) {
+    if (!top5Set.has(pExp)) {
+      const curState = nowByExp.get(pExp);
+      droppedTwins.push({
+        expiry: pExp,
+        prevStage: activeStage - 1,
+        prevRank: pInfo.rank,
+        prevScore: pInfo.score,
+        liveScoreNow: curState?.liveJointScore ?? null,
+        reason: curState
+          ? `Diverged on Day ${activeStage} (live fit ${curState.liveJointScore}/100)`
+          : `Fell out on Day ${activeStage}`,
+      });
+    }
+  }
+
+  // Compute spread outcomes from activeStage -> Expiry across Top 5 survivors
+  const enrichOutcome = (item) => {
+    const hDays = item.cycle.days;
+    const outcomeSlice = activeStage === 0
+      ? [hDays[0]] // Stage 0 measures full upcoming week: Day 1 09:30 -> Expiry 15:15
+      : item.sliceDays;
+    // Note: when activeStage === 0, force full-cycle Day 1 09:30 -> Expiry 15:15
+    const outcome = activeStage === 0
+      ? computeSpreadOutcome(store, item.cycle.exp, item.built.atm, hDays)
+      : computeSpreadOutcome(store, item.cycle.exp, item.built.atm, outcomeSlice);
+    const stageCloseDay = activeStage === 0 ? item.prevCycle.days.at(-1) : item.sliceDays.at(-1);
+    const spotStart = spotCloseByDay.get(stageCloseDay) ?? item.built.spot0;
+    const spotEnd = spotCloseByDay.get(item.cycle.exp) ?? spotStart;
+    const spotMove = Number.isFinite(spotStart) && Number.isFinite(spotEnd) ? Math.round(spotEnd - spotStart) : null;
+    return { outcome, spotMove };
+  };
+
+  const survivorStats = top5Joint.map((item) => ({ item, ...enrichOutcome(item) }));
+  const totalSurvivors = survivorStats.length;
+
+  let bcWins = 0, bcTot = 0, bcSum = 0;
+  let bpWins = 0, bpTot = 0, bpSum = 0;
+  const spotMoves = [];
+  for (const s of survivorStats) {
+    const bc = s.outcome?.bearCall;
+    const bp = s.outcome?.bullPut;
+    if (bc) { bcTot += 1; bcSum += bc.pts; if (bc.pts > 0) bcWins += 1; }
+    if (bp) { bpTot += 1; bpSum += bp.pts; if (bp.pts > 0) bpWins += 1; }
+    if (s.spotMove != null) spotMoves.push(s.spotMove);
+  }
+  const bcAvg = bcTot ? round1(bcSum / bcTot) : 0;
+  const bpAvg = bpTot ? round1(bpSum / bpTot) : 0;
+  const bcRate = bcTot ? Math.round((bcWins / bcTot) * 100) : 0;
+  const bpRate = bpTot ? Math.round((bpWins / bpTot) * 100) : 0;
+
+  // Build plain-English Trader Verdict
+  let favoredSide = 'neutral';
+  let headline = 'Mixed / Split Twins — Wait for Next Day Confirmation';
+  let conviction = 'neutral';
+  if (bcRate >= 75 && bpRate >= 75) {
+    favoredSide = 'both';
+    conviction = 'high';
+    headline = `Range / Decay Pin · Both 50-OTM Spreads Won (${bcWins}/${bcTot} Bear Call & ${bpWins}/${bpTot} Bull Put)`;
+  } else if (bcRate >= bpRate && bcWins >= 3 && bcTot >= 4) {
+    favoredSide = 'CE';
+    conviction = bcRate >= 75 ? 'high' : 'moderate';
+    headline = `${conviction === 'high' ? 'High-Conviction' : 'Moderate Tilt'}: Bear Call Spread (Sell ${activeCeStrike} CE / Buy ${activeCeStrike + 300} CE)`;
+  } else if (bpRate > bcRate && bpWins >= 3 && bpTot >= 4) {
+    favoredSide = 'PE';
+    conviction = bpRate >= 75 ? 'high' : 'moderate';
+    headline = `${conviction === 'high' ? 'High-Conviction' : 'Moderate Tilt'}: Bull Put Spread (Sell ${activePeStrike} PE / Buy ${activePeStrike - 300} PE)`;
+  }
+
+  // Live option SMA 50 health / divergence check
+  const curCeSeries = curLive
+    ? curLive.ce.series
+    : (stage0CeBar ? [[2, round1(stage0CeBar.c), stage0CeBar.h50 != null ? round1(Math.max(0, stage0CeBar.h50)) : null, stage0CeBar.h130 != null ? round1(Math.max(0, stage0CeBar.h130)) : null, stage0CeBar.s50 != null ? round1(Math.max(0, stage0CeBar.s50)) : null]] : []);
+  const curPeSeries = curLive
+    ? curLive.pe.series
+    : (stage0PeBar ? [[2, round1(stage0PeBar.c), stage0PeBar.h50 != null ? round1(Math.max(0, stage0PeBar.h50)) : null, stage0PeBar.h130 != null ? round1(Math.max(0, stage0PeBar.h130)) : null, stage0PeBar.s50 != null ? round1(Math.max(0, stage0PeBar.s50)) : null]] : []);
+
+  let liveAlignment = 'Stage 0 Pre-Week Watchlist: wait for Day 1 (09:30+) to confirm which 50-OTM option rejects below Option SMA 50.';
+  if (curLive) {
+    const lastCe = curCeSeries.at(-1);
+    const lastPe = curPeSeries.at(-1);
+    if (favoredSide === 'CE' && lastCe && lastCe[4] != null) {
+      liveAlignment = lastCe[1] <= lastCe[4] * 1.03
+        ? `Confirmed: ${activeCeStrike} CE (₹${lastCe[1]}) is decaying below Option SMA 50 (₹${lastCe[4]}) — aligned with Bear Call.`
+        : `Caution / Divergence: ${activeCeStrike} CE (₹${lastCe[1]}) is currently above Option SMA 50 (₹${lastCe[4]}) — wait for SMA 50 rejection.`;
+    } else if (favoredSide === 'PE' && lastPe && lastPe[4] != null) {
+      liveAlignment = lastPe[1] <= lastPe[4] * 1.03
+        ? `Confirmed: ${activePeStrike} PE (₹${lastPe[1]}) is decaying below Option SMA 50 (₹${lastPe[4]}) — aligned with Bull Put.`
+        : `Caution / Divergence: ${activePeStrike} PE (₹${lastPe[1]}) is currently above Option SMA 50 (₹${lastPe[4]}) — wait for SMA 50 rejection.`;
+    } else if (favoredSide === 'both') {
+      liveAlignment = 'Both 50-OTM sides decayed across surviving twins; sell whichever side prints the cleaner GIFT + Option SMA 50 rejection.';
+    } else {
+      liveAlignment = 'Surviving twins are split on expiry direction; rely strictly on E1 + Master HLM-D option SMA 50 triggers.';
+    }
+  }
+
+  // Forward projection cones (Today -> Expiry 15:15) in real Rupees (₹)
+  const ceCone = buildForwardCone({
+    curSeries: curCeSeries,
+    activeStage,
+    fullDaysCount: fullDays.length,
+    survivors: top5Joint,
+    type: 'CE',
+  });
+  const peCone = buildForwardCone({
+    curSeries: curPeSeries,
+    activeStage,
+    fullDaysCount: fullDays.length,
+    survivors: top5Joint,
+    type: 'PE',
+  });
+
+  const formatSurvivor = (item, type) => {
+    const isCe = type === 'CE';
+    const { outcome, spotMove } = enrichOutcome(item);
+    const stObj = isCe ? item.built.ce : item.built.pe;
+    const strike = isCe ? item.built.ceStrike : item.built.peStrike;
+    const expClose = isCe ? item.built.ceExpClose : item.built.peExpClose;
+    const sideSpread = isCe ? outcome?.bearCall : outcome?.bullPut;
+    const stayedFromPrev = prevTopMap.has(item.cycle.exp);
+    const badge = activeStage === 0
+      ? `Stage 0 Watchlist #${item.stage0Rank}`
+      : item.isIntersection
+        ? (stayedFromPrev ? `Survived Stage 0 → Day ${activeStage}` : `Prior Pool #${item.stage0Rank} ∩ Day ${activeStage}`)
+        : 'Newly Converged (Mid-Week Shift)';
+
+    return {
+      type,
+      expiry: item.cycle.exp,
+      priorExpiry: item.prevCycle.exp,
+      weekStart: dayAt(item.sliceDays[0], cfg),
+      weekEnd: dayAt(item.sliceDays.at(-1), cfg) + DAY_MS - 1,
+      days: item.sliceDays,
+      fullDays: item.cycle.days,
+      atm: item.built.atm,
+      strike,
+      symbol: stObj.symbol,
+      startPrice: stObj.startPrice,
+      endPrice: stObj.endPrice,
+      expiryClose: expClose,
+      score: isCe ? item.ceFunnelScore : item.peFunnelScore,
+      funnelJointScore: item.funnelScore,
+      priorScore: item.priorScore,
+      liveOptionScore: isCe ? item.liveCeScore : item.livePeScore,
+      liveGiftScore: item.liveGiftScore,
+      isIntersection: item.isIntersection,
+      stayedFromPrev,
+      badge,
+      parts: isCe ? item.ceParts : item.peParts,
+      series: stObj.series,
+      fullSeries: isCe ? item.fullCeSeries : item.fullPeSeries,
+      spotMove,
+      spreadName: isCe ? `Bear Call (Sell ${strike} CE / Buy ${strike + 300} CE)` : `Bull Put (Sell ${strike} PE / Buy ${strike - 300} PE)`,
+      spreadOutcome: sideSpread || null,
+      horizonLabel: activeStage === 0 ? 'Full Week → Expiry' : (activeStage < fullDays.length ? 'Remaining Days → Expiry' : 'Cycle → Expiry'),
+    };
+  };
+
+  const ceSurvivors = [...rankedNow]
+    .sort((a, b) => (b.ceFunnelScore + (b.isIntersection ? 6 : 0)) - (a.ceFunnelScore + (a.isIntersection ? 6 : 0)))
+    .slice(0, 3)
+    .map((item) => formatSurvivor(item, 'CE'));
+
+  const peSurvivors = [...rankedNow]
+    .sort((a, b) => (b.peFunnelScore + (b.isIntersection ? 6 : 0)) - (a.peFunnelScore + (a.isIntersection ? 6 : 0)))
+    .slice(0, 3)
+    .map((item) => formatSurvivor(item, 'PE'));
+
+  const intersectionCount = top5Joint.filter((x) => x.isIntersection).length;
+  const availableExpiries = cycles
+    .slice(1)
+    .slice(-52)
+    .reverse()
+    .map((c) => ({
+      expiry: c.exp,
+      completedDays: c.days.length,
+      isUpcoming: c.exp >= lastCompleteDay,
+    }));
+
+  const value = {
+    status: 'ok',
+    expiry: targetCycle.exp,
+    priorExpiry: priorCycle.exp,
+    priorDays: curPriorDays,
+    activeStage,
+    completedCount,
+    stages,
+    completedDays: visibleCompletedDays,
+    remainingDays: remainingCalendar,
+    fullDays,
+    poolSize,
+    totalHistoricalCycles: candidates.length,
+    intersectionSurvivorsInTop5: intersectionCount,
+    droppedTwins: droppedTwins.slice(0, 3),
+    availableExpiries,
+    currentMeta: {
+      expiry: targetCycle.exp,
+      atm: activeAtm,
+      ceStrike: activeCeStrike,
+      peStrike: activePeStrike,
+      ceSymbol: activeCeSym,
+      peSymbol: activePeSym,
+      ceStartPrice: curLive ? curLive.ce.startPrice : (stage0CeBar ? round1(stage0CeBar.c) : null),
+      ceEndPrice: curLive ? curLive.ce.endPrice : (stage0CeBar ? round1(stage0CeBar.c) : null),
+      peStartPrice: curLive ? curLive.pe.startPrice : (stage0PeBar ? round1(stage0PeBar.c) : null),
+      peEndPrice: curLive ? curLive.pe.endPrice : (stage0PeBar ? round1(stage0PeBar.c) : null),
+    },
+    currentCeSeries: curCeSeries,
+    currentPeSeries: curPeSeries,
+    ceCone,
+    peCone,
+    verdict: {
+      favoredSide,
+      conviction,
+      headline,
+      liveAlignment,
+      totalSurvivors,
+      bearCall: {
+        wins: bcWins,
+        total: bcTot,
+        winPct: bcRate,
+        avgPts: bcAvg,
+        avgRupees25Lots: Math.round(bcAvg * 1625),
+      },
+      bullPut: {
+        wins: bpWins,
+        total: bpTot,
+        winPct: bpRate,
+        avgPts: bpAvg,
+        avgRupees25Lots: Math.round(bpAvg * 1625),
+      },
+      spotMoveToExpiry: spotMoves.length
+        ? {
+          median: medianOf(spotMoves),
+          min: Math.min(...spotMoves),
+          max: Math.max(...spotMoves),
+        }
+        : null,
+    },
+    ceSurvivors,
+    peSurvivors,
+  };
+  funnelCache = { key: cacheKey, value };
   return value;
 }

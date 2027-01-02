@@ -200,6 +200,12 @@ export const OptionsService = {
   nextDayRows: () => op('/next-day?rows=1'),
   nextDayTrades: () => op('/next-day?trades=1'),
   similar: (from, to) => op(`/similar${from && to ? `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` : ''}`),
+  funnel: (expiry, stage) => {
+    const q = new URLSearchParams();
+    if (expiry) q.set('expiry', expiry);
+    if (stage != null) q.set('stage', String(stage));
+    return op(`/funnel${q.size ? `?${q}` : ''}`);
+  },
   health: async () => {
     const res = await fetch('/api/health');
     return res.ok ? res.json() : null;

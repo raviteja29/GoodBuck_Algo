@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { OptionsService } from '../../services/StrategyService';
 import CandleChart from './CandleChart';
+import ExpiryFunnel from './ExpiryFunnel';
 import SimilarWeeks from './SimilarWeeks';
 import NextDayCard from './NextDayCard';
 
@@ -95,6 +96,7 @@ export default function OptionsPage() {
 
       {level && <LevelChart key={levelKey(level)} level={level} giftToken={data.giftToken} onClose={() => setSelected(null)} />}
 
+      <ExpiryFunnel />
       <SimilarWeeks />
       <NextDayCard />
 
