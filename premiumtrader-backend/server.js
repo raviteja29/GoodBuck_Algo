@@ -19,6 +19,7 @@ import { openDb, schemaVersion, DEFAULT_DB_PATH } from './db/index.js';
 import { saveKiteSession, loadKiteSession, clearKiteSession, publicSessionInfo } from './kiteSession.js';
 import { strategiesRouter, seedDefaultStrategy, seedCrossPullbackStrategies, seedRedCandleStrategy, seedPriceActionStrategy } from './strategies.js';
 import { backtestsRouter } from './backtests.js';
+import { getCachedOptionStore } from './optionStore.js';
 import { runOptionsArchive, archiveDue, archiveStatus } from './optionsArchive.js';
 import { optionsRouter } from './options.js';
 import { ensureIndexHistory } from './similarity.js';
@@ -149,7 +150,7 @@ let globalLastAccessToken = null;
 // 1) Enable CORS with explicit origin and credentials
 app.use(cors({
   origin: process.env.NODE_ENV === 'production'
-    ? 'https://goodbuck-algo.onrender.com'
+    ? ['https://139-59-20-244.sslip.io', 'https://goodbuck-algo.onrender.com']
     : 'http://localhost:5173',
   credentials: true
 }));
@@ -173,14 +174,27 @@ const kiteFor = (token) => {
 };
 
 const activeDbPath = path.resolve(process.env.DB_PATH || DEFAULT_DB_PATH);
-const localArchivePath = path.resolve(__dirname, 'data', 'render.db');
+const archiveCandidates = [
+  process.env.ARCHIVE_DB_PATH ? path.resolve(process.env.ARCHIVE_DB_PATH) : null,
+  path.join(path.dirname(activeDbPath), 'render.db'),
+  path.resolve(__dirname, 'data', 'render.db'),
+].filter(Boolean);
 let archiveDb = null;
-if (localArchivePath !== activeDbPath && fs.existsSync(localArchivePath)) {
+let archiveDbSummary = { attached: false, contracts: 0, weeklyExpiries: 0 };
+for (const candidatePath of [...new Set(archiveCandidates)]) {
+  if (candidatePath === activeDbPath || !fs.existsSync(candidatePath)) continue;
   try {
-    archiveDb = new DatabaseSync(localArchivePath, { readOnly: true });
-    console.log(`[DB] Attached read-only 15m option archive at ${localArchivePath}`);
+    archiveDb = new DatabaseSync(candidatePath, { readOnly: true });
+    const store = getCachedOptionStore(db, { archiveDb });
+    archiveDbSummary = {
+      attached: true,
+      contracts: store.contractCount,
+      weeklyExpiries: (store.weeklyExpiries || store.expiries).length,
+    };
+    console.log(`[DB] Attached read-only 3-year 15m option archive at ${candidatePath} (${archiveDbSummary.contracts} contracts, ${archiveDbSummary.weeklyExpiries} weekly expiries)`);
+    break;
   } catch (e) {
-    console.warn(`[DB] Optional archiveDb skipped: ${e.message}`);
+    console.warn(`[DB] Optional archiveDb (${candidatePath}) skipped: ${e.message}`);
   }
 }
 
@@ -1140,6 +1154,7 @@ app.get('/api/health', (req, res) => {
     kite: publicSessionInfo(session),
     ticker: { initialized: !!ticker, connected: !!(ticker && ticker.connected), subscribed: subscribedTokens.size },
     optionsArchive: { running: optionsArchiveRunning, ...archiveStatus(db) },
+    optionArchive3y: archiveDbSummary,
   });
 });
 

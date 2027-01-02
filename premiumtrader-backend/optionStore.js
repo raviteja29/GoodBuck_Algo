@@ -72,6 +72,8 @@ export function createOptionStore(db, { archiveDb = null } = {}) {
   const expSet = new Set();
   const trueExpSet = new Set();
 
+  // Pass 1: Load 3-year GoCharting 15m option archive first across all DB handles so full
+  // DTE 6-12 multi-week warmup bars are never shadowed by partial recent Kite snapshots.
   for (const d of dbs) {
     if (hasTable(d, 'gocharting_option_bars')) {
       const rows = d.prepare(
@@ -104,9 +106,13 @@ export function createOptionStore(db, { archiveDb = null } = {}) {
         }
       }
     }
+  }
+
+  // Pass 2: Load live Kite 15m option_contracts (extends seamlessly to 2027+ expiries beyond GoCharting archive).
+  const hasGc = expSet.size > 0;
+  const maxGcExp = hasGc ? [...expSet].sort().at(-1) : '';
+  for (const d of dbs) {
     if (hasTable(d, 'option_contracts') && hasTable(d, 'candles')) {
-      const hasGc = expSet.size > 0;
-      const maxGcExp = hasGc ? [...expSet].sort().at(-1) : '';
       const rows = d.prepare(
         "SELECT oc.instrument_token AS token, oc.tradingsymbol AS sym, oc.expiry AS expiry, oc.strike AS strike, oc.type AS type "
         + "FROM option_contracts oc WHERE oc.underlying = 'NIFTY' AND EXISTS ("
@@ -135,9 +141,27 @@ export function createOptionStore(db, { archiveDb = null } = {}) {
     else prevExpWin.set(cur, [dayAdd(cur, -14), dayAdd(cur, -7)]);
   }
 
+  // Bounded LRU caches (~20 MB peak JS heap) so 1 GB RAM cloud droplets stay rock-solid
+  // across full 3-year (158-week) backtests and similarity scans.
+  const MAX_CACHED_CONTRACTS = 80;
   const rawCache = new Map();
   const strict15Cache = new Map();
   const fibCache = new Map();
+
+  function lruHas(map, key) {
+    return map.has(key);
+  }
+  function lruGet(map, key) {
+    const val = map.get(key);
+    map.delete(key);
+    map.set(key, val);
+    return val;
+  }
+  function lruSet(map, key, val) {
+    if (map.has(key)) map.delete(key);
+    else if (map.size >= MAX_CACHED_CONTRACTS) map.delete(map.keys().next().value);
+    map.set(key, val);
+  }
 
   function loadRawRows(meta) {
     if (meta.source === 'gc') {
@@ -164,10 +188,10 @@ export function createOptionStore(db, { archiveDb = null } = {}) {
 
   function loadContract(meta) {
     const ck = `${meta.source}:${meta.sym}`;
-    if (rawCache.has(ck)) return rawCache.get(ck);
+    if (lruHas(rawCache, ck)) return lruGet(rawCache, ck);
     const rows = loadRawRows(meta).filter((r) => !r.ist.endsWith('15:30') && Number.isFinite(r.c));
     if (!rows.length) {
-      rawCache.set(ck, null);
+      lruSet(rawCache, ck, null);
       return null;
     }
     const built = buildIndicators(
@@ -178,13 +202,13 @@ export function createOptionStore(db, { archiveDb = null } = {}) {
       rows.map((r) => r.c),
       meta.sym,
     );
-    rawCache.set(ck, built);
+    lruSet(rawCache, ck, built);
     return built;
   }
 
   function loadStrict15m(meta) {
     const ck = `${meta.source}:${meta.sym}`;
-    if (strict15Cache.has(ck)) return strict15Cache.get(ck);
+    if (lruHas(strict15Cache, ck)) return lruGet(strict15Cache, ck);
     const rows = loadRawRows(meta);
     const buckets = new Map();
     const order = [];
@@ -205,7 +229,7 @@ export function createOptionStore(db, { archiveDb = null } = {}) {
       }
     }
     if (!order.length) {
-      strict15Cache.set(ck, null);
+      lruSet(strict15Cache, ck, null);
       return null;
     }
     const built = buildIndicators(
@@ -216,7 +240,7 @@ export function createOptionStore(db, { archiveDb = null } = {}) {
       order.map((k) => buckets.get(k)[3]),
       meta.sym,
     );
-    strict15Cache.set(ck, built);
+    lruSet(strict15Cache, ck, built);
     return built;
   }
 
