@@ -195,6 +195,7 @@ const op = (path) => request('GET', path, undefined, '/api/options');
 export const OptionsService = {
   levels: (weeks = 8) => op(`/levels?weeks=${weeks}`),
   chart: (token, minutes) => op(`/chart?token=${encodeURIComponent(token)}&minutes=${minutes}`),
+  contractChart: (expiry, strike, type, minutes = 15) => op(`/contract-chart?expiry=${encodeURIComponent(expiry)}&strike=${encodeURIComponent(strike)}&type=${encodeURIComponent(type)}&minutes=${minutes}`),
   nextDay: () => op('/next-day'),
   nextDayRows: () => op('/next-day?rows=1'),
   nextDayTrades: () => op('/next-day?trades=1'),

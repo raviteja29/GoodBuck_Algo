@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { OptionsService } from '../../services/StrategyService';
+import CandleChart from './CandleChart';
 
 const IST = 'Asia/Kolkata';
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -7,9 +8,19 @@ const DAY = 86400000;
 const fmt = (ms, opts) => new Intl.DateTimeFormat('en-IN', { timeZone: IST, ...opts }).format(new Date(ms));
 // A stretch runs 06:00 → 06:00 IST, so its last day is the one before its end.
 const wd = (day) => WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()];
+const shortDay = (day) => `${wd(day)} ${day.slice(8, 10)}`;
+const fmtExp = (ymd) => (ymd ? new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${ymd}T00:00:00Z`)) : '—');
+const fmtRs = (v) => (Number.isFinite(v) ? `₹${Math.round(v * 10) / 10}` : '—');
 const fmtPart = (v) => (v == null ? '—' : v);
 const fmtDays = (days) => days.map(wd).join(' · ');
 const fmtRange = (start, end, year = true) => `${fmt(start, { weekday: 'short', day: '2-digit', month: 'short' })} – ${fmt(end - DAY + 1, { weekday: 'short', day: '2-digit', month: 'short', ...(year ? { year: 'numeric' } : {}) })}`;
+
+// Same indicator colors as the user's option chart: Yellow HMA 50, White HMA 130, Blue SMA 50
+const OPT_CANDLE_INDICATORS = [
+  { key: 'hma50', label: 'HMA 50', color: '#FFD60A' },
+  { key: 'hma130', label: 'HMA 130', color: '#E5E5EA' },
+  { key: 'sma50', label: 'SMA 50', color: '#0A84FF' },
+];
 
 /** Small chart: a matched run of trading days (% from baseline) with the chosen days over it, trading day by trading day. */
 function MiniPath({ past, current, labels, label, height = 132 }) {
@@ -43,6 +54,138 @@ function MiniPath({ past, current, labels, label, height = 132 }) {
   );
 }
 
+/**
+ * Simple, clean option mini-chart in real Rupees (₹) with Price + HMA 50 + HMA 130 + SMA 50 laid directly on it.
+ * `series` items: `[slotIndex, closeRs, hma50Rs, hma130Rs, sma50Rs]`.
+ */
+function OptionRibbonMini({ series = [], days = [], label }) {
+  const n = days.length || 1;
+  const W = 320, H = 104, P = 6, AXIS = 15, RIGHT = 38;
+  const plotW = W - RIGHT;
+  const vals = [];
+  for (const pt of series) {
+    for (let idx = 1; idx <= 4; idx += 1) {
+      if (Number.isFinite(pt[idx])) vals.push(pt[idx]);
+    }
+  }
+  const lo = vals.length ? Math.min(...vals) : 0;
+  const hi = vals.length ? Math.max(...vals) : 100;
+  const pad = (hi - lo) * 0.1 || 5;
+  const y = (v) => P + ((hi + pad - v) / (hi - lo + 2 * pad)) * (H - AXIS - 2 * P);
+  const x = (k) => (k / (n * 24)) * plotW;
+
+  const lineSegments = (colIdx) => {
+    const pts = series.filter((p) => Number.isFinite(p[colIdx]));
+    return pts.reduce((out, p, i) => {
+      if (!i || p[0] - pts[i - 1][0] > 6) out.push([]);
+      out[out.length - 1].push(`${x(p[0]).toFixed(1)},${y(p[colIdx]).toFixed(1)}`);
+      return out;
+    }, []).map((seg) => seg.join(' '));
+  };
+
+  return (
+    <svg className="gb-sim-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
+      {days.map((d, i) => (
+        <g key={d}>
+          <line x1={x(i * 24)} x2={x(i * 24)} y1={0} y2={H - AXIS} stroke="var(--gb-separator)" strokeWidth="1" />
+          <text x={x(i * 24 + 12)} y={H - 3} textAnchor="middle" fontSize={n > 5 ? 8 : 9.5} fill="var(--gb-text-3)">
+            {shortDay(d)}
+          </text>
+        </g>
+      ))}
+      <line x1={plotW} x2={plotW} y1={0} y2={H - AXIS} stroke="var(--gb-separator)" strokeWidth="1" />
+      <text x={plotW + 4} y={P + 8} fontSize="9" fill="var(--gb-text-3)">₹{Math.round(hi)}</text>
+      <text x={plotW + 4} y={H - AXIS - 3} fontSize="9" fill="var(--gb-text-3)">₹{Math.round(lo)}</text>
+
+      {/* Price (green) + SMA 50 (blue) + HMA 130 (white) + HMA 50 (yellow) */}
+      {lineSegments(1).map((pts, i) => <polyline key={`px${i}`} points={pts} fill="none" stroke="#30D158" strokeOpacity="0.82" strokeWidth="1.5" />)}
+      {lineSegments(4).map((pts, i) => <polyline key={`sma${i}`} points={pts} fill="none" stroke="#0A84FF" strokeWidth="1.75" />)}
+      {lineSegments(3).map((pts, i) => <polyline key={`h130_${i}`} points={pts} fill="none" stroke="#E5E5EA" strokeWidth="1.75" />)}
+      {lineSegments(2).map((pts, i) => <polyline key={`h50_${i}`} points={pts} fill="none" stroke="#FFD60A" strokeWidth="2.1" />)}
+    </svg>
+  );
+}
+
+/** Full side-by-side 15m/30m/1h interactive CandleChart viewer so the user never has to open external expired option charts manually. */
+function OptionCandleDrawer({ curContract, matchContract, onClose }) {
+  const [minutes, setMinutes] = useState(15);
+  const [pair, setPair] = useState({ cur: null, match: null, loading: true, error: null });
+
+  useEffect(() => {
+    let alive = true;
+    setPair((p) => ({ ...p, loading: true, error: null }));
+    Promise.all([
+      OptionsService.contractChart(curContract.expiry, curContract.strike, curContract.type, minutes),
+      OptionsService.contractChart(matchContract.expiry, matchContract.strike, matchContract.type, minutes),
+    ])
+      .then(([cur, match]) => alive && setPair({ cur, match, loading: false, error: null }))
+      .catch((e) => alive && setPair({ cur: null, match: null, loading: false, error: e.message }));
+    return () => { alive = false; };
+  }, [curContract.expiry, curContract.strike, curContract.type, matchContract.expiry, matchContract.strike, matchContract.type, minutes]);
+
+  const focusOf = (days) => (days?.length
+    ? { from: Date.parse(`${days[0]}T09:00:00+05:30`), to: Date.parse(`${days.at(-1)}T15:45:00+05:30`) }
+    : null);
+
+  return (
+    <div className="gb-card gb-sim-drawer" role="region" aria-label="15m Option Candlestick Comparison">
+      <div className="gb-sim-drawer-head">
+        <div>
+          <b>Full Option Candlestick Charts (with HMA 50 · HMA 130 · SMA 50)</b>
+          <span className="gb-muted gb-sim-opt-meta">
+            YOURS: NIFTY {curContract.strike} {curContract.type} (Exp {fmtExp(curContract.expiry)}) vs MATCH: NIFTY {matchContract.strike} {matchContract.type} (Exp {fmtExp(matchContract.expiry)})
+          </span>
+        </div>
+        <button type="button" className="gb-btn gb-btn-secondary gb-cc-small" onClick={onClose}>Close charts</button>
+      </div>
+      {pair.loading && <div className="gb-opt-msg">Loading 15m option candles…</div>}
+      {pair.error && <div className="gb-opt-msg" role="alert">{pair.error}</div>}
+      {!pair.loading && pair.cur && pair.match && (
+        <div className="gb-sim-drawer-grid">
+          <div className="gb-sim-drawer-pane">
+            <div className="gb-sim-contract-tag is-yours">
+              <span className="gb-sim-pill is-yours">YOUR OPTION</span>
+              <b>NIFTY {curContract.strike} {curContract.type}</b>
+              <span className="gb-muted">Expiry {fmtExp(curContract.expiry)} · {curContract.symbol}</span>
+            </div>
+            <CandleChart
+              bars={pair.cur.bars}
+              minutes={pair.cur.minutes}
+              onMinutes={setMinutes}
+              minMinutes={15}
+              indicators={OPT_CANDLE_INDICATORS}
+              focus={focusOf(curContract.days)}
+              focusLabel="Matched days"
+              title={`NIFTY ${curContract.strike} ${curContract.type} (${fmtExp(curContract.expiry)})`}
+              showVolume={false}
+              height={360}
+            />
+          </div>
+          <div className="gb-sim-drawer-pane">
+            <div className="gb-sim-contract-tag is-match">
+              <span className="gb-sim-pill is-match">MATCHED OPTION</span>
+              <b>NIFTY {matchContract.strike} {matchContract.type}</b>
+              <span className="gb-muted">Expiry {fmtExp(matchContract.expiry)} · {matchContract.symbol}</span>
+            </div>
+            <CandleChart
+              bars={pair.match.bars}
+              minutes={pair.match.minutes}
+              onMinutes={setMinutes}
+              minMinutes={15}
+              indicators={OPT_CANDLE_INDICATORS}
+              focus={focusOf(matchContract.days)}
+              focusLabel="Matched days"
+              title={`NIFTY ${matchContract.strike} ${matchContract.type} (${fmtExp(matchContract.expiry)})`}
+              showVolume={false}
+              height={360}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const RANGE_KEY = 'gb_similar_range';
 const readRange = () => {
   try { const r = JSON.parse(localStorage.getItem(RANGE_KEY) || 'null'); return r?.from && r?.to ? r : null; } catch { return null; }
@@ -58,6 +201,8 @@ export default function SimilarWeeks() {
   const [open, setOpen] = useState(true);
   const [range, setRange] = useState(readRange); // null = last 7 complete days
   const [draft, setDraft] = useState(range || { from: '', to: '' });
+  const [optSide, setOptSide] = useState('CE'); // 'CE' or 'PE' — clean single-option view
+  const [openChartMatch, setOpenChartMatch] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -74,7 +219,7 @@ export default function SimilarWeeks() {
     return () => { alive = false; clearInterval(t); };
   }, [range]);
 
-  const choose = (r) => { saveRange(r); setRange(r); if (r) setDraft(r); };
+  const choose = (r) => { saveRange(r); setRange(r); setOpenChartMatch(null); if (r) setDraft(r); };
   const lastDay = data?.gift?.lastDay;
   // The latest complete Wednesday → Tuesday week.
   const lastWedTue = () => {
@@ -159,60 +304,151 @@ export default function SimilarWeeks() {
                   : o.error || 'waiting for saved NIFTY weekly option history.'}
             </div>
           )}
-          {o?.status === 'ok' && (
-            <div className="gb-sim-opt-section">
-              <div className="gb-sim-opt-banner">
-                <div>
-                  <span className="gb-h2">Strike-Agnostic Dual-Option + GIFT Radar</span>
-                  <span className="gb-muted gb-sim-opt-meta">
-                    Active Exp {o.currentMeta.expiry} · {o.currentMeta.ceLabel} (SMA50 ₹{o.currentMeta.ceAnchorSma50}) &amp; {o.currentMeta.peLabel} (SMA50 ₹{o.currentMeta.peAnchorSma50}) · {o.tradingDays} NSE day{o.tradingDays === 1 ? '' : 's'} vs {o.cyclesCompared} weekly cycles
-                  </span>
+          {o?.status === 'ok' && (() => {
+            const isCe = optSide === 'CE';
+            const sideMatches = (isCe ? o.ceMatches : o.peMatches) || [];
+            const curStrike = isCe ? o.currentMeta.ceStrike : o.currentMeta.peStrike;
+            const curSym = isCe ? o.currentMeta.ceSymbol : o.currentMeta.peSymbol;
+            const curStart = isCe ? o.currentMeta.ceStartPrice : o.currentMeta.peStartPrice;
+            const curEnd = isCe ? o.currentMeta.ceEndPrice : o.currentMeta.peEndPrice;
+            const curSeries = (isCe ? o.currentCeSeries : o.currentPeSeries) || [];
+            const curContract = {
+              expiry: o.currentMeta.expiry,
+              strike: curStrike,
+              type: optSide,
+              symbol: curSym,
+              days: o.days,
+            };
+
+            return (
+              <div className="gb-sim-opt-section">
+                <div className="gb-sim-opt-banner">
+                  <div>
+                    <span className="gb-h2">Similar Option Charts (HMA 50 · HMA 130 · SMA 50)</span>
+                    <span className="gb-muted gb-sim-opt-meta">
+                      Compared across {o.cyclesCompared} weekly option cycles (2024–2026), independent of strike level
+                    </span>
+                  </div>
+                  <div className="gb-segmented" role="radiogroup" aria-label="Option type to compare">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isCe}
+                      onClick={() => { setOptSide('CE'); setOpenChartMatch(null); }}
+                    >
+                      Call · NIFTY {o.currentMeta.ceStrike} CE
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!isCe}
+                      onClick={() => { setOptSide('PE'); setOpenChartMatch(null); }}
+                    >
+                      Put · NIFTY {o.currentMeta.peStrike} PE
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <p className="gb-muted gb-sim-help">
-                Compares <b>50-OTM CE</b> (35%) + <b>50-OTM PE</b> (35%) option chart structure (HMA 50, HMA 130, SMA 50 &amp; ribbon gaps normalized as % vs initial Option SMA 50) + <b>GIFT NIFTY</b> (30%), aligned by cycle day across any strike or index level. Dashed 0% line = initial Option SMA 50 (below 0% = seller decay zone).
-              </p>
-              <div className="gb-sim-grid">
-                {o.matches.map((m, i) => {
-                  const dayLabels = o.days.map((d, k) => `${wd(d)}/${wd(m.days[k])}`);
-                  return (
-                    <article key={m.expiry} className="gb-card gb-sim-card" aria-label={`Option Match ${i + 1}: Expiry ${m.expiry}, score ${m.score}`}>
-                      <div className="gb-sim-head">
-                        <div>
-                          <div className="gb-sim-week">Exp {m.expiry} · {fmtRange(m.weekStart, m.weekEnd)}</div>
-                          <div className="gb-muted">Matched 50-OTM: <b>{m.ceStrike} CE</b> (SMA50 ₹{m.ceAnchorSma50}) · <b>{m.peStrike} PE</b> (SMA50 ₹{m.peAnchorSma50})</div>
-                          <div className="gb-muted">
-                            CE Structure {fmtPart(m.ceScore)} · PE Structure {fmtPart(m.peScore)}{m.giftScore != null ? ` · GIFT ${m.giftScore}` : ''}
+
+                <div className="gb-card gb-sim-yours-bar">
+                  <span className="gb-sim-pill is-yours">YOUR OPTION BEING COMPARED</span>
+                  <b>NIFTY {curStrike} {optSide}</b>
+                  <span>Expiry: <b>{fmtExp(o.currentMeta.expiry)}</b></span>
+                  <span>Days: <b>{o.days.map(shortDay).join(' → ')}</b></span>
+                  <span>Price: <b>{fmtRs(curStart)} → {fmtRs(curEnd)}</b></span>
+                  <span className="gb-muted">({curSym})</span>
+                </div>
+
+                <p className="gb-muted gb-sim-help">
+                  Same 3-line similarity formula as GIFT NIFTY above: matches the option chart&apos;s <b>HMA 50</b>, <b>HMA 130</b>, and <b>SMA 50</b> shapes and line gaps (80%) + GIFT NIFTY confirmation (20%). Click <b>Open 15m candle charts</b> on any card to inspect both full option charts side by side without hunting for expired strikes.
+                </p>
+
+                {openChartMatch && (
+                  <OptionCandleDrawer
+                    curContract={curContract}
+                    matchContract={openChartMatch}
+                    onClose={() => setOpenChartMatch(null)}
+                  />
+                )}
+
+                <div className="gb-sim-grid">
+                  {sideMatches.map((m, i) => {
+                    const isOpen = openChartMatch?.expiry === m.expiry && openChartMatch?.type === m.type;
+                    const parts = m.parts || {};
+                    const sp = m.spreadOutcome;
+                    return (
+                      <article key={`${m.expiry}-${m.type}`} className="gb-card gb-sim-card" aria-label={`Option Match ${i + 1}: NIFTY ${m.strike} ${m.type} Expiry ${m.expiry}, score ${m.score}`}>
+                        <div className="gb-sim-head">
+                          <div className="gb-sim-compare-list">
+                            <div className="gb-sim-compare-row">
+                              <span className="gb-sim-pill is-yours">YOURS</span>
+                              <span><b>NIFTY {curStrike} {optSide}</b> · Exp <b>{fmtExp(o.currentMeta.expiry)}</b></span>
+                            </div>
+                            <div className="gb-sim-compare-row">
+                              <span className="gb-sim-pill is-match">MATCH</span>
+                              <span><b>NIFTY {m.strike} {m.type}</b> · Exp <b>{fmtExp(m.expiry)}</b></span>
+                            </div>
+                            <div className="gb-muted gb-sim-small">
+                              Matched days: {fmtRange(m.weekStart, m.weekEnd)} · Symbol: {m.symbol}
+                            </div>
+                            <div className="gb-muted gb-sim-small">
+                              Gaps: 50–130 {fmtPart(parts.gap50_130)} · 50–SMA {fmtPart(parts.gap50_sma)} · 130–SMA {fmtPart(parts.gap130_sma)}
+                            </div>
+                            <div className="gb-muted gb-sim-small">
+                              HMA 50 {fmtPart(parts.hma50)} · HMA 130 {fmtPart(parts.hma130)} · SMA 50 {fmtPart(parts.sma50)}{m.giftScore != null ? ` · GIFT ${m.giftScore}` : ''}
+                            </div>
+                          </div>
+                          <div className="gb-sim-score"><b>{m.score}</b><span className="gb-muted">/100</span></div>
+                        </div>
+
+                        <div className="gb-sim-opt-pair">
+                          <div className="gb-sim-mini-box">
+                            <div className="gb-sim-opt-sub">
+                              <span>YOURS · <b>{curStrike} {optSide}</b> (Exp {fmtExp(o.currentMeta.expiry)})</span>
+                              <span className="gb-muted">{fmtRs(curStart)} → {fmtRs(curEnd)}</span>
+                            </div>
+                            <OptionRibbonMini series={curSeries} days={o.days} label={`Your option ${curStrike} ${optSide}`} />
+                          </div>
+                          <div className="gb-sim-mini-box">
+                            <div className="gb-sim-opt-sub">
+                              <span>MATCH · <b>{m.strike} {m.type}</b> (Exp {fmtExp(m.expiry)})</span>
+                              <span className="gb-muted">{fmtRs(m.startPrice)} → {fmtRs(m.endPrice)}</span>
+                            </div>
+                            <OptionRibbonMini series={m.series} days={m.days} label={`Matched option ${m.strike} ${m.type}`} />
                           </div>
                         </div>
-                        <div className="gb-sim-score"><b>{m.score}</b><span className="gb-muted">/100</span></div>
-                      </div>
-                      <div className="gb-sim-opt-pair">
-                        <div>
-                          <div className="gb-sim-opt-sub">50-OTM Call ({o.currentMeta.ceStrike} CE vs {m.ceStrike} CE · % vs SMA 50)</div>
-                          <MiniPath past={m.cePath} current={o.currentCe} labels={dayLabels} label={`${m.expiry} 50-OTM CE`} height={98} />
+
+                        <div className="gb-sim-legend">
+                          <span><i style={{ background: '#30D158' }} />Price (₹)</span>
+                          <span><i style={{ background: '#FFD60A' }} />HMA 50</span>
+                          <span><i style={{ background: '#E5E5EA' }} />HMA 130</span>
+                          <span><i style={{ background: '#0A84FF' }} />SMA 50</span>
                         </div>
-                        <div>
-                          <div className="gb-sim-opt-sub">50-OTM Put ({o.currentMeta.peStrike} PE vs {m.peStrike} PE · % vs SMA 50)</div>
-                          <MiniPath past={m.pePath} current={o.currentPe} labels={dayLabels} label={`${m.expiry} 50-OTM PE`} height={98} />
-                        </div>
-                      </div>
-                      {m.outcome && (
+
                         <div className="gb-sim-outcome">
-                          <span className="gb-sim-outcome-badge">{m.outcome.favored}</span>
-                          <span className="gb-muted">{m.outcome.summary}</span>
+                          <span className="gb-sim-outcome-badge">
+                            By Expiry ({fmtExp(m.expiry)}): {m.strike} {m.type} closed at {fmtRs(m.expiryClose)}
+                          </span>
+                          {sp && (
+                            <span className={sp.pts >= 0 ? 'gb-pos' : 'gb-neg'}>
+                              {m.horizonLabel} · {m.spreadName}: <b>{sp.pts >= 0 ? '+' : ''}{sp.pts} pts</b> (credit ₹{sp.credit} → exit ₹{sp.exit})
+                            </span>
+                          )}
                         </div>
-                      )}
-                      <div className="gb-sim-legend">
-                        <span><i style={{ background: '#0A84FF' }} />Your option (% vs SMA50)</span>
-                        <span><i style={{ background: '#A1A1A6' }} />Matched cycle</span>
-                      </div>
-                    </article>
-                  );
-                })}
+
+                        <button
+                          type="button"
+                          className={`gb-btn ${isOpen ? 'gb-btn-primary' : 'gb-btn-secondary'} gb-cc-small`}
+                          onClick={() => setOpenChartMatch(isOpen ? null : m)}
+                        >
+                          {isOpen ? 'Hide 15m candle charts' : 'Open 15m candle charts'}
+                        </button>
+                      </article>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
     </section>

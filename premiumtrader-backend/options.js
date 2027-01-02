@@ -10,6 +10,7 @@ import { runCrossPullback } from './strategy/rules/crossPullback.js';
 import { getCandles, todayIST } from './candles.js';
 import { computeHMASeries, computeSMASeries } from './strategy/indicators.js';
 import { similarWeeks, similarOptionWeeks } from './similarity.js';
+import { getCachedOptionStore, istToTs } from './optionStore.js';
 import { nextDayResult } from './nextDay.js';
 
 const IST_OFFSET_MS = 330 * 60000;
@@ -209,6 +210,45 @@ export function chartData(db, { token, minutes = 15 }) {
   };
 }
 
+/** Candles + HMA 50 / HMA 130 / SMA 50 for any historical or live option contract by (expiry, strike, type). */
+export function contractChartData(db, { expiry, strike, type, minutes = 15, archiveDb = null }) {
+  const store = getCachedOptionStore(db, { archiveDb });
+  const c = store.getStrict15mContract(expiry, Number(strike), String(type || '').toUpperCase());
+  if (!c || !c.ist?.length) return null;
+  const raw = c.ist.map((ist, i) => ({
+    ts: istToTs(ist),
+    open: c.o[i],
+    high: c.h[i],
+    low: c.l[i],
+    close: c.c[i],
+    volume: 0,
+    oi: null,
+  }));
+  const tf = Math.max(15, Number(minutes) || 15);
+  const bars = tf === 15 ? raw : resample(raw, tf);
+  const hma50 = computeHMASeries(bars, 50);
+  const hma130 = computeHMASeries(bars, 130);
+  const sma50 = computeSMASeries(bars, 50);
+  const sym = String(c.sym || '').replace(/^(NSE:|NFO:)/, '');
+  return {
+    instrument: { symbol: sym, kind: 'option', strike: Number(strike), type: String(type).toUpperCase(), expiry },
+    minutes: tf,
+    sourceMinutes: 15,
+    bars: bars.map((b, i) => ({
+      t: b.ts,
+      o: b.open,
+      h: b.high,
+      l: b.low,
+      c: b.close,
+      v: 0,
+      oi: null,
+      hma50: hma50[i] != null ? Math.max(0, hma50[i]) : null,
+      hma130: hma130[i] != null ? Math.max(0, hma130[i]) : null,
+      sma50: sma50[i] != null ? Math.max(0, sma50[i]) : null,
+    })),
+  };
+}
+
 export function optionsRouter(db, { verifyToken, nextDayRun, dbPath, archiveDb = null } = {}) {
   const r = express.Router();
   r.use(requireSession(db, verifyToken));
@@ -248,6 +288,20 @@ export function optionsRouter(db, { verifyToken, nextDayRun, dbPath, archiveDb =
     if (!INTERVALS[minutes]) return res.status(400).json({ error: 'minutes must be 5, 15, 30 or 60' });
     const data = chartData(db, { token, minutes });
     if (!data) return res.status(404).json({ error: 'No saved data for this instrument' });
+    res.json(data);
+  });
+
+  r.get('/contract-chart', (req, res) => {
+    const expiry = typeof req.query.expiry === 'string' ? req.query.expiry.slice(0, 10) : '';
+    const strike = Number(req.query.strike);
+    const type = typeof req.query.type === 'string' ? req.query.type.toUpperCase() : '';
+    const minutes = Number(req.query.minutes) || 15;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(strike) || !['CE', 'PE'].includes(type)) {
+      return res.status(400).json({ error: 'expiry (YYYY-MM-DD), strike, and type (CE|PE) are required' });
+    }
+    if (![15, 30, 60].includes(minutes)) return res.status(400).json({ error: 'minutes must be 15, 30 or 60' });
+    const data = contractChartData(db, { expiry, strike, type, minutes, archiveDb });
+    if (!data) return res.status(404).json({ error: 'No saved data for this option contract' });
     res.json(data);
   });
 

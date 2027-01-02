@@ -41,15 +41,16 @@ export const SIMILARITY = {
   optionWeeksNeeded: 8,
   optionRmseScale: 28,
   optionHmaScale: 12,
+  // Exact same 3-line ribbon formula as GIFT NIFTY similarity (HMA 50, HMA 130, SMA 50 shapes + their 3 gaps)
   optionWeights: {
-    shape: 0.12,
-    size: 0.08,
-    hma50: 0.14,
-    hma130: 0.12,
-    sma50: 0.14,
-    gap50_130: 0.13,
-    gap50_sma: 0.15,
-    gap130_sma: 0.12,
+    shape: 0,
+    size: 0,
+    hma50: 1 / 9,
+    hma130: 1 / 9,
+    sma50: 1 / 9,
+    gap50_130: 2 / 9,
+    gap50_sma: 2 / 9,
+    gap130_sma: 2 / 9,
   },
 };
 
@@ -377,17 +378,24 @@ function loadIndexContext(db, archiveDb, endMs, nowMs, cfg) {
   return { spotOpenByDay, nseDaySet, giftDayMap };
 }
 
+function cleanOptionSym(sym) {
+  return String(sym || '').replace(/^(NSE:|NFO:)/, '');
+}
+
 /**
  * Convert an option contract (`getStrict15mContract`) over `sliceDays` (`[d_0..d_{m-1}]`)
- * into a strike-agnostic normalized stretch anchored to initial Option SMA 50 (or first open).
- * Each day's 13 30-minute NSE buckets (`09:15..15:15`) map onto slots `0, 2, ..., 24` (< 24)
- * so `MiniPath` renders day dividers identically to GIFT NIFTY sparklines.
+ * into BOTH:
+ *  - a strike-agnostic normalized stretch (`buckets`, % vs initial Option SMA 50) for scoring, and
+ *  - a real-rupee (`₹`) visual series (`series`: `[k, close, hma50, hma130, sma50]`) so the UI lays
+ *    HMA 50, HMA 130, and SMA 50 directly onto each option chart cleanly.
  */
 function buildOptionStretch(contract, sliceDays) {
   if (!contract || !sliceDays.length) return null;
   const dayToIdx = new Map(sliceDays.map((d, i) => [d, i]));
   const rawSlots = [];
   let anchor = null;
+  let startPrice = null;
+  let endPrice = null;
 
   for (let i = 0; i < contract.ist.length; i += 1) {
     const ist = contract.ist[i];
@@ -407,6 +415,8 @@ function buildOptionStretch(contract, sliceDays) {
     const s = Number.isFinite(contract.h130[i]) ? contract.h130[i] : null;
     const m = Number.isFinite(contract.s50[i]) ? contract.s50[i] : null;
     rawSlots[k] = { close: c, f, s, m };
+    if (startPrice == null) startPrice = contract.o[i] || c;
+    endPrice = c;
     if (anchor == null) {
       anchor = m != null && m > 2 ? m : Math.max(2, contract.o[i] || c);
     }
@@ -414,6 +424,7 @@ function buildOptionStretch(contract, sliceDays) {
 
   if (anchor == null || anchor <= 0) return null;
   const buckets = [];
+  const series = [];
   let filled = 0;
   rawSlots.forEach((x, k) => {
     if (!x) return;
@@ -429,9 +440,24 @@ function buildOptionStretch(contract, sliceDays) {
       gap50_sma: gap(x.f, x.m),
       gap130_sma: gap(x.s, x.m),
     };
+    series.push([
+      k,
+      round1(x.close),
+      x.f != null ? round1(Math.max(0, x.f)) : null,
+      x.s != null ? round1(Math.max(0, x.s)) : null,
+      x.m != null ? round1(Math.max(0, x.m)) : null,
+    ]);
   });
 
-  return { anchor: round1(anchor), filled, buckets };
+  return {
+    symbol: cleanOptionSym(contract.sym),
+    anchor: round1(anchor),
+    startPrice: startPrice != null ? round1(startPrice) : null,
+    endPrice: endPrice != null ? round1(endPrice) : null,
+    filled,
+    buckets,
+    series,
+  };
 }
 
 function giftStretchForDays(giftDayMap, sliceDays, cfg) {
@@ -441,22 +467,34 @@ function giftStretchForDays(giftDayMap, sliceDays, cfg) {
   return stretchOf(picked, 0, picked.length, cfg);
 }
 
+function pickDirectional50Otm(store, expiry, atm, type) {
+  const candidates = type === 'CE'
+    ? [atm + 50, atm, atm + 100, atm + 150]
+    : [atm - 50, atm, atm - 100, atm - 150];
+  for (const ks of candidates) {
+    if (store.getContract(expiry, ks, type)) {
+      const c = store.getStrict15mContract(expiry, ks, type);
+      if (c) return { contract: c, strike: ks };
+    }
+  }
+  const fallback = store.getStrict15mContract(expiry, type === 'CE' ? atm + 50 : atm - 50, type);
+  let strike = type === 'CE' ? atm + 50 : atm - 50;
+  if (fallback) {
+    const m = String(fallback.sym).match(new RegExp(`(\\d{4,5})${type}$`));
+    if (m) strike = Number(m[1]);
+  }
+  return { contract: fallback, strike };
+}
+
 function resolve50OtmPair(store, expiry, atm) {
-  const ceTarget = atm + 50;
-  const peTarget = atm - 50;
-  let ceStrike = ceTarget;
-  let peStrike = peTarget;
-  let ce = store.getStrict15mContract(expiry, ceTarget, 'CE');
-  let pe = store.getStrict15mContract(expiry, peTarget, 'PE');
-  if (ce) {
-    const m = String(ce.sym).match(/(\d{4,5})CE$/);
-    if (m) ceStrike = Number(m[1]);
-  }
-  if (pe) {
-    const m = String(pe.sym).match(/(\d{4,5})PE$/);
-    if (m) peStrike = Number(m[1]);
-  }
-  return { ce, pe, ceStrike, peStrike };
+  const cePick = pickDirectional50Otm(store, expiry, atm, 'CE');
+  const pePick = pickDirectional50Otm(store, expiry, atm, 'PE');
+  return {
+    ce: cePick.contract,
+    pe: pePick.contract,
+    ceStrike: cePick.strike,
+    peStrike: pePick.strike,
+  };
 }
 
 function computeSpreadOutcome(store, expiry, atm, sliceDays) {
@@ -477,7 +515,7 @@ function computeSpreadOutcome(store, expiry, atm, sliceDays) {
     const credit = Math.max(1, sLeg.bar.c - lEntry);
     const exitVal = Math.max(0, sEnd.c - lEnd);
     const pts = round1(credit - exitVal);
-    const decayPct = Math.round((pts / credit) * 100);
+    const decayPct = Math.min(100, Math.round((pts / credit) * 100));
     return {
       shortStrike: sLeg.strike,
       hedgeStrike: lLeg.strike,
@@ -602,11 +640,16 @@ export function similarOptionWeeks(db, { now = Date.now(), from = null, to = nul
     const peStretch = buildOptionStretch(pe, sliceDays);
     const minFilled = Math.max(6, sliceDays.length * 6);
     if (!ceStretch || !peStretch || ceStretch.filled < minFilled || peStretch.filled < minFilled) return null;
+    const expEndIst = `${cycle.exp} 15:15`;
+    const ceExpClose = ce ? store.barAt(ce, expEndIst, true)?.c : null;
+    const peExpClose = pe ? store.barAt(pe, expEndIst, true)?.c : null;
     return {
       atm,
       spot0: round1(spot0),
       ceStrike,
       peStrike,
+      ceExpClose: Number.isFinite(ceExpClose) ? round1(ceExpClose) : null,
+      peExpClose: Number.isFinite(peExpClose) ? round1(peExpClose) : null,
       ce: ceStretch,
       pe: peStretch,
       gift: giftStretchForDays(giftDayMap, sliceDays, cfg),
@@ -636,48 +679,113 @@ export function similarOptionWeeks(db, { now = Date.now(), from = null, to = nul
     weights: cfg.optionWeights ?? SIMILARITY.optionWeights,
     minBuckets: Math.max(6, m * 6),
   };
+  const optFallbackCfg = {
+    ...optCfg,
+    weights: { shape: 0.6, size: 0.4 },
+  };
   const giftCfg = {
     ...cfg,
     minBuckets: Math.max(6, m * Math.min(6, cfg.minHoursPerDay)),
   };
 
-  const scored = [];
-  for (const c of cycles) {
-    // Strictly completed before target stretch starts (zero overlap, zero lookahead)
-    if (c.exp >= target.sliceDays[0]) continue;
-    if (c.days.length < m) continue;
-    let pastSlice;
-    if (endsOnExpiry) {
-      pastSlice = c.days.slice(c.days.length - m);
-    } else if (startOffset + m <= c.days.length) {
-      pastSlice = c.days.slice(startOffset, startOffset + m);
-    } else {
-      pastSlice = c.days.slice(0, m);
+  const runPass = (allowShapeFallback) => {
+    const joint = [];
+    const ceOnly = [];
+    const peOnly = [];
+    for (const c of cycles) {
+      // Strictly completed before target stretch starts (zero overlap, zero lookahead)
+      if (c.exp >= target.sliceDays[0]) continue;
+      if (c.days.length < m) continue;
+      let pastSlice;
+      if (endsOnExpiry) {
+        pastSlice = c.days.slice(c.days.length - m);
+      } else if (startOffset + m <= c.days.length) {
+        pastSlice = c.days.slice(startOffset, startOffset + m);
+      } else {
+        pastSlice = c.days.slice(0, m);
+      }
+      const pastBuilt = resolveCycleStretch(c, pastSlice);
+      if (!pastBuilt) continue;
+
+      const ceSc = scoreWeek(curBuilt.ce, pastBuilt.ce, upToOpt, optCfg)
+        || (allowShapeFallback ? scoreWeek(curBuilt.ce, pastBuilt.ce, upToOpt, optFallbackCfg) : null);
+      const peSc = scoreWeek(curBuilt.pe, pastBuilt.pe, upToOpt, optCfg)
+        || (allowShapeFallback ? scoreWeek(curBuilt.pe, pastBuilt.pe, upToOpt, optFallbackCfg) : null);
+      if (!ceSc && !peSc) continue;
+
+      const giftSc = curBuilt.gift && pastBuilt.gift ? scoreWeek(curBuilt.gift, pastBuilt.gift, upToGift, giftCfg) : null;
+      const entry = {
+        cycle: c,
+        sliceDays: pastSlice,
+        built: pastBuilt,
+        score: ceSc && peSc
+          ? (giftSc
+            ? Math.round(0.35 * ceSc.score + 0.35 * peSc.score + 0.30 * giftSc.score)
+            : Math.round(0.50 * ceSc.score + 0.50 * peSc.score))
+          : 0,
+        ceRankScore: ceSc ? (giftSc ? Math.round(0.80 * ceSc.score + 0.20 * giftSc.score) : ceSc.score) : -1,
+        peRankScore: peSc ? (giftSc ? Math.round(0.80 * peSc.score + 0.20 * giftSc.score) : peSc.score) : -1,
+        ceScore: ceSc ? ceSc.score : null,
+        peScore: peSc ? peSc.score : null,
+        giftScore: giftSc ? giftSc.score : null,
+        ceParts: ceSc ? ceSc.parts : null,
+        peParts: peSc ? peSc.parts : null,
+      };
+      if (ceSc) ceOnly.push(entry);
+      if (peSc) peOnly.push(entry);
+      if (ceSc && peSc) joint.push(entry);
     }
-    const pastBuilt = resolveCycleStretch(c, pastSlice);
-    if (!pastBuilt) continue;
+    return { joint, ceOnly, peOnly };
+  };
 
-    const ceSc = scoreWeek(curBuilt.ce, pastBuilt.ce, upToOpt, optCfg);
-    const peSc = scoreWeek(curBuilt.pe, pastBuilt.pe, upToOpt, optCfg);
-    if (!ceSc || !peSc) continue;
+  // Prefer cycles where HMA 50 / HMA 130 / SMA 50 lines are actually warmed up (like GIFT similarity);
+  // only fall back to price-shape scoring in tiny synthetic datasets without 50-bar warmup.
+  let pass = runPass(false);
+  if (pass.ceOnly.length < cfg.top || pass.peOnly.length < cfg.top) pass = runPass(true);
+  const scored = pass.joint.length ? pass.joint : (pass.ceOnly.length ? pass.ceOnly : pass.peOnly);
 
-    const giftSc = curBuilt.gift && pastBuilt.gift ? scoreWeek(curBuilt.gift, pastBuilt.gift, upToGift, giftCfg) : null;
-    const jointScore = giftSc
-      ? Math.round(0.35 * ceSc.score + 0.35 * peSc.score + 0.30 * giftSc.score)
-      : Math.round(0.50 * ceSc.score + 0.50 * peSc.score);
+  const buildSideMatch = (item, type) => {
+    const isCe = type === 'CE';
+    const weekStart = dayAt(item.sliceDays[0], cfg);
+    const weekEnd = dayAt(item.sliceDays.at(-1), cfg) + DAY_MS - 1;
+    const outcome = computeSpreadOutcome(store, item.cycle.exp, item.built.atm, item.sliceDays);
+    const stObj = isCe ? item.built.ce : item.built.pe;
+    const strike = isCe ? item.built.ceStrike : item.built.peStrike;
+    const expClose = isCe ? item.built.ceExpClose : item.built.peExpClose;
+    const sideSpread = isCe ? outcome?.bearCall : outcome?.bullPut;
+    return {
+      type,
+      expiry: item.cycle.exp,
+      weekStart,
+      weekEnd,
+      days: item.sliceDays,
+      atm: item.built.atm,
+      strike,
+      symbol: stObj.symbol,
+      startPrice: stObj.startPrice,
+      endPrice: stObj.endPrice,
+      expiryClose: expClose,
+      anchorSma50: stObj.anchor,
+      score: isCe ? item.ceRankScore : item.peRankScore,
+      optionScore: isCe ? item.ceScore : item.peScore,
+      giftScore: item.giftScore,
+      parts: isCe ? item.ceParts : item.peParts,
+      series: stObj.series,
+      spreadName: isCe ? `Bear Call (Sell ${strike} CE / Buy ${strike + 300} CE)` : `Bull Put (Sell ${strike} PE / Buy ${strike - 300} PE)`,
+      spreadOutcome: sideSpread || null,
+      horizonLabel: outcome?.horizonLabel || 'Cycle → Expiry',
+    };
+  };
 
-    scored.push({
-      cycle: c,
-      sliceDays: pastSlice,
-      built: pastBuilt,
-      score: jointScore,
-      ceScore: ceSc.score,
-      peScore: peSc.score,
-      giftScore: giftSc ? giftSc.score : null,
-      ceParts: ceSc.parts,
-      peParts: peSc.parts,
-    });
-  }
+  const ceMatches = [...pass.ceOnly]
+    .sort((a, b) => b.ceRankScore - a.ceRankScore)
+    .slice(0, cfg.top)
+    .map((item) => buildSideMatch(item, 'CE'));
+
+  const peMatches = [...pass.peOnly]
+    .sort((a, b) => b.peRankScore - a.peRankScore)
+    .slice(0, cfg.top)
+    .map((item) => buildSideMatch(item, 'PE'));
 
   scored.sort((a, b) => b.score - a.score);
   const topMatches = scored.slice(0, cfg.top).map((item) => {
@@ -715,19 +823,29 @@ export function similarOptionWeeks(db, { now = Date.now(), from = null, to = nul
     tradingDays: m,
     days: target.sliceDays,
     lowConfidence: m < 2,
-    cyclesCompared: scored.length,
+    cyclesCompared: Math.max(pass.ceOnly.length, pass.peOnly.length),
     currentMeta: {
       expiry: target.cycle.exp,
       atm: curBuilt.atm,
       ceStrike: curBuilt.ceStrike,
       peStrike: curBuilt.peStrike,
-      ceLabel: `${curBuilt.ceStrike} CE (50-OTM)`,
-      peLabel: `${curBuilt.peStrike} PE (50-OTM)`,
+      ceSymbol: curBuilt.ce.symbol,
+      peSymbol: curBuilt.pe.symbol,
+      ceStartPrice: curBuilt.ce.startPrice,
+      ceEndPrice: curBuilt.ce.endPrice,
+      peStartPrice: curBuilt.pe.startPrice,
+      peEndPrice: curBuilt.pe.endPrice,
+      ceLabel: `NIFTY ${curBuilt.ceStrike} CE`,
+      peLabel: `NIFTY ${curBuilt.peStrike} PE`,
       ceAnchorSma50: curBuilt.ce.anchor,
       peAnchorSma50: curBuilt.pe.anchor,
     },
     currentCe: pathOf(curBuilt.ce),
     currentPe: pathOf(curBuilt.pe),
+    currentCeSeries: curBuilt.ce.series,
+    currentPeSeries: curBuilt.pe.series,
+    ceMatches,
+    peMatches,
     matches: topMatches,
   };
   optCache = { key: cacheKey, value };

@@ -217,4 +217,9 @@ test('similarOptionWeeks matches strike-agnostic 50-OTM CE/PE option structures 
   assert.ok(best.score > res.matches[1].score + 15, `expected twin (${best.score}) to beat runner-up (${res.matches[1].score}) by >15 pts`);
   assert.ok(best.outcome && best.outcome.bullPut.pts > 0 && best.outcome.bullPut.decayPct >= 75);
   assert.equal(best.outcome.favored, 'Bull Put (Sell PE)');
+  // Per-side CE / PE match lists with real-rupee [k, close, hma50, hma130, sma50] series
+  assert.equal(res.ceMatches[0].strike, 22050);
+  assert.equal(res.peMatches[0].strike, 21950);
+  assert.ok(res.currentCeSeries.length >= 30 && res.ceMatches[0].series.length >= 30);
+  assert.ok(res.ceMatches[0].series.some((pt) => pt[2] != null && pt[4] != null), 'series carries HMA 50 & SMA 50');
 });
